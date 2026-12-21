@@ -135,7 +135,7 @@ fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifi
         if (grid) drawGrid(vp, dp)
         drawAxes(vp, dp)
         val hits = mutableListOf<LabelHit>()
-        val ann = Ann.of(doc, vp.scale, dp, density, fontScale)
+        val ann = Ann.of(doc, vp.scale, dp, this.density, this.fontScale)
         val labels = LabelCollector(measurer, dp, ann)
         st.annLiftPx = ann.liftPx
         for (e in doc.entities) {
