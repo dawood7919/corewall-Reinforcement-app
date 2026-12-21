@@ -99,6 +99,15 @@ object SdSnap {
 /* ═════════════════════════════════════════════ الاختيار (Hit test) */
 
 object SdHit {
+    /** تحديد بمستطيل: الكائنات اللي جوّه المستطيل بالكامل. */
+    fun inside(doc: SdDocument, a: Pt, b: Pt): List<String> {
+        val r = Bounds(minOf(a.x, b.x), minOf(a.y, b.y), maxOf(a.x, b.x), maxOf(a.y, b.y))
+        return doc.entities.filter {
+            val e = bounds(it)
+            e.minX >= r.minX && e.maxX <= r.maxX && e.minY >= r.minY && e.maxY <= r.maxY
+        }.map { it.id }
+    }
+
 
     fun distToSeg(p: Pt, a: Pt, b: Pt): Double {
         val ab = b - a
@@ -233,6 +242,22 @@ object SdTransform {
         val o = e.bar.origin - c
         val no = Pt(o.x * cos(r) - o.y * sin(r), o.x * sin(r) + o.y * cos(r)) + c
         return e.copy(bar = e.bar.copy(origin = no, rotationDeg = normDeg(e.bar.rotationDeg + byDeg)))
+    }
+
+    /**
+     * Mirror حوالين محور بيعدّي بمركز السيخ. [leftRight] = عكس يمين/شمال
+     * (محور رأسي)، غير كده فوق/تحت. نفس التشكيل — العلامة مابتتغيّرش.
+     */
+    fun mirrorBar(e: SdBarEntity, leftRight: Boolean): SdBarEntity {
+        val b = e.bar
+        val c = SdBarGeometry.path(b).bounds.center
+        val o = b.origin
+        return if (leftRight) e.copy(bar = b.copy(
+            origin = Pt(2 * c.x - o.x, o.y), rotationDeg = normDeg(180.0 - b.rotationDeg), mirrored = !b.mirrored,
+            labelOffset = b.labelOffset?.let { Pt(-it.x, it.y) }
+        )) else e.copy(bar = b.copy(
+            origin = Pt(o.x, 2 * c.y - o.y), rotationDeg = normDeg(-b.rotationDeg), mirrored = !b.mirrored
+        ))
     }
 
     fun normDeg(d: Double): Double {

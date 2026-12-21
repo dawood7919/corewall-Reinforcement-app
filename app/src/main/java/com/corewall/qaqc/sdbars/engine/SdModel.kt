@@ -220,7 +220,58 @@ data class SdBar(
     /** وصف السيخ على الرسم؛ null = تلقائي من العدد والقطر والتباعد. */
     val description: String? = null,
     /** مكان الوصف (نص أعلاه) بالنسبة لنص أسفل السيخ (مم)؛ null = الافتراضي تحت السيخ. */
-    val labelOffset: Pt? = null
+    val labelOffset: Pt? = null,
+    /** نسخة معكوسة (Mirror) — نفس التشكيل بالظبط، مرسوم بالمقلوب. */
+    val mirrored: Boolean = false,
+    /**
+     * تفريد: رسمة السيخ لوحده بأبعاده للورشة (زي Reinforcement elevation في
+     * ASD). بتتبع شكل العلامة دايماً، ومش بتتحسب في الجدول.
+     */
+    val detail: Boolean = false
+)
+
+/**
+ * الأسياخ اللي ليها نفس العلامة = نفس التشكيل (زي "Position" في ASD):
+ * النسخ والعكس بيحتفظوا بالعلامة، وأي تعديل في الشكل بيتطبّق على كل النسخ،
+ * والجدول بيجمع أعدادهم في صف واحد. العدد والمكان والوصف لكل نسخة لوحدها.
+ */
+object SdMarks {
+    fun sameShape(a: SdBar, b: SdBar): Boolean =
+        a.diameter == b.diameter && a.grade == b.grade && a.shape == b.shape && a.legs == b.legs &&
+            a.bends == b.bends && a.startHook == b.startHook && a.endHook == b.endHook &&
+            a.bendRadius == b.bendRadius && a.circleDiameter == b.circleDiameter && a.lap == b.lap &&
+            a.cuttingOverride == b.cuttingOverride
+
+    fun withShapeOf(target: SdBar, src: SdBar): SdBar = target.copy(
+        diameter = src.diameter, grade = src.grade, shape = src.shape, legs = src.legs, bends = src.bends,
+        startHook = src.startHook, endHook = src.endHook, bendRadius = src.bendRadius,
+        circleDiameter = src.circleDiameter, lap = src.lap, cuttingOverride = src.cuttingOverride
+    )
+}
+
+/** شكل كتابة الأبعاد على السيخ. */
+@Serializable
+enum class DimStyle(val label: String) {
+    TEXT_ONLY("Number beside segment"),
+    TICKS("Dimension line with ticks"),
+    ARROWS("Dimension line with arrows")
+}
+
+/** حجم الكتابة: جزء من الرسم (بيكبر ويصغر مع الزوم) أو ثابت على الشاشة. */
+@Serializable
+enum class TextScaling(val label: String) {
+    DRAWING("Scale with drawing (like CAD)"),
+    SCREEN("Fixed size on screen")
+}
+
+/** إعدادات عرض الرسمة. [textHeight] ارتفاع الأرقام بالمليمتر على الرسمة. */
+@Serializable
+data class SdDisplay(
+    val textScaling: TextScaling = TextScaling.DRAWING,
+    val textHeight: Double = 70.0,
+    val dimStyle: DimStyle = DimStyle.TEXT_ONLY,
+    val showAngles: Boolean = true,
+    val showUnits: Boolean = false
 )
 
 /** طريقة حساب طول القص. */
@@ -260,13 +311,31 @@ data class SdStandard(
 @Serializable
 data class SdDocument(
     val entities: List<SdEntity> = emptyList(),
-    val standard: SdStandard = SdStandard.BS8666
+    val standard: SdStandard = SdStandard.BS8666,
+    val display: SdDisplay = SdDisplay()
 ) {
     fun byId(id: String): SdEntity? = entities.firstOrNull { it.id == id }
     val bars: List<SdBarEntity> get() = entities.filterIsInstance<SdBarEntity>()
 
-    fun replace(e: SdEntity): SdDocument =
-        copy(entities = entities.map { if (it.id == e.id) e else it })
+    /**
+     * استبدال كائن. لو سيخ واتغيّر شكله، كل النسخ اللي ليها نفس العلامة
+     * بتاخد نفس الشكل — العلامة الواحدة = تشكيل واحد.
+     */
+    fun replace(e: SdEntity): SdDocument {
+        val old = byId(e.id)
+        var out = entities.map { if (it.id == e.id) e else it }
+        if (e is SdBarEntity && old is SdBarEntity && old.bar.mark == e.bar.mark && !SdMarks.sameShape(old.bar, e.bar)) {
+            out = out.map {
+                if (it is SdBarEntity && it.id != e.id && it.bar.mark == e.bar.mark) it.copy(bar = SdMarks.withShapeOf(it.bar, e.bar))
+                else it
+            }
+        }
+        return copy(entities = out)
+    }
+
+    /** إجمالي العدد لكل علامة (من غير رسومات التفريد). */
+    fun quantityByMark(): Map<String, Int> =
+        bars.filter { !it.bar.detail }.groupBy { it.bar.mark }.mapValues { (_, v) -> v.sumOf { it.bar.quantity } }
 
     fun remove(ids: Set<String>): SdDocument =
         copy(entities = entities.filterNot { it.id in ids })

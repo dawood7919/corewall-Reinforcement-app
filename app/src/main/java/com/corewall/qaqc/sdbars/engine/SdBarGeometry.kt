@@ -74,7 +74,12 @@ object SdBarGeometry {
     }
 
     fun path(bar: SdBar): BarPath {
-        val local = localPath(bar)
+        val raw = localPath(bar)
+        // المعكوس: انعكاس في الإطار المحلي (y ← −y) قبل الدوران.
+        val local = if (!bar.mirrored) raw else BarPath(
+            raw.points.map { Pt(it.x, -it.y) },
+            raw.segs.map { it.copy(a = Pt(it.a.x, -it.a.y), b = Pt(it.b.x, -it.b.y), anchor = Pt(it.anchor.x, -it.anchor.y)) }
+        )
         val rot = bar.rotationDeg
         if (rot == 0.0 && bar.origin == Pt(0.0, 0.0)) return local
         fun tf(p: Pt): Pt {

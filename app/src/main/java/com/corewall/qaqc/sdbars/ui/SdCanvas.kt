@@ -135,10 +135,12 @@ fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifi
         if (grid) drawGrid(vp, dp)
         drawAxes(vp, dp)
         val hits = mutableListOf<LabelHit>()
-        val labels = LabelCollector(measurer, dp, doc.standard.showUnits)
+        val ann = Ann.of(doc, vp.scale, dp, density, fontScale)
+        val labels = LabelCollector(measurer, dp, ann)
+        st.annLiftPx = ann.liftPx
         for (e in doc.entities) {
             val sel = e.id == selection || e.id in multi
-            drawEntity(e, vp, dp, sel, labels, measurer, doc.standard)
+            drawEntity(e, vp, dp, sel, labels, measurer, doc.standard, ann)
         }
         labels.flush(this, hits)
         st.labelHits = hits
@@ -254,7 +256,38 @@ private fun DrawScope.drawRulers(vp: SdViewport, dp: Float, m: TextMeasurer) {
  * أرقام الأبعاد بتتجمّع الأول وبتترسم في الآخر: كده بتبقى فوق كل الخطوط،
  * وبتتوزّع مع بعض عشان مايغطّوش على بعض.
  */
-private class LabelCollector(val m: TextMeasurer, val dp: Float, val units: Boolean) {
+/**
+ * حجم الكتابة على اللوحة حسب الإعدادات. DRAWING: الأرقام جزء من الرسم
+ * (ارتفاعها بالمليمتر) فبتكبر وتصغر مع الزوم زي أوتوكاد. SCREEN: ثابتة.
+ */
+private class Ann(
+    val textPx: Float,
+    val density: Float,
+    val fontScale: Float,
+    val style: DimStyle,
+    val angles: Boolean,
+    val units: Boolean,
+    val qty: Map<String, Int>
+) {
+    /** مسافة الوصف تحت السيخ (بعد أرقام الأبعاد) بالبكسل. */
+    val liftPx: Float get() = textPx * (if (style == DimStyle.TEXT_ONLY) 2.3f else 3.7f)
+
+    /** أصغر من كده مالهاش لازمة تتكتب — هتبقى نقط. */
+    val visible: Boolean get() = textPx >= 5f
+    fun sp(factor: Float) = (textPx * factor / density / fontScale).sp
+
+    companion object {
+        fun of(doc: SdDocument, scale: Double, dp: Float, density: Float, fontScale: Float): Ann {
+            val d = doc.display
+            val px = if (d.textScaling == TextScaling.DRAWING) (d.textHeight * scale).toFloat()
+            else 12f * dp * fontScale * (d.textHeight / 70.0).toFloat()
+            return Ann(px.coerceAtMost(400f), density, fontScale, d.dimStyle, d.showAngles, d.showUnits, doc.quantityByMark())
+        }
+    }
+}
+
+private class LabelCollector(val m: TextMeasurer, val dp: Float, val ann: Ann) {
+    val units: Boolean get() = ann.units
     /** أماكن ثابتة (الوصف) — مش بتتزق، بس لازم تتداس. */
     val extraHits = mutableListOf<LabelHit>()
     class Item(
@@ -262,9 +295,10 @@ private class LabelCollector(val m: TextMeasurer, val dp: Float, val units: Bool
         val hit: LabelHit?, val color: Color
     )
     val items = mutableListOf<Item>()
-    val style = TextStyle(fontSize = 12.sp, fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
+    val style = TextStyle(fontSize = ann.sp(1f), fontWeight = FontWeight.SemiBold, fontFamily = FontFamily.Monospace)
 
     fun add(value: Double, override: String?, center: Pt, push: Pt, angle: Float, hit: LabelHit?, color: Color) {
+        if (!ann.visible) return
         val t = override ?: (fmtLen(value) + if (units) " mm" else "")
         items += Item(t, center, push, angle, hit, color)
     }
@@ -279,7 +313,7 @@ private class LabelCollector(val m: TextMeasurer, val dp: Float, val units: Bool
             val h = abs(l.size.width * kotlin.math.sin(rad)) + abs(l.size.height * kotlin.math.cos(rad))
             LabelBox(it.center.x, it.center.y, w, h)
         }
-        val placed = SdLabels.place(boxes, items.map { it.push }, 14.0 * dp)
+        val placed = SdLabels.place(boxes, items.map { it.push }, minOf(14.0 * dp, ann.textPx * 0.9))
         items.forEachIndexed { i, it ->
             val b = placed[i]
             val l = layouts[i]
@@ -300,7 +334,7 @@ private class LabelCollector(val m: TextMeasurer, val dp: Float, val units: Bool
         rotate(angle, c) {
             drawRect(
                 SdColors.canvas.copy(alpha = 0.85f),
-                Offset(c.x - w / 2f - 2 * dp, c.y - h / 2f), Size(w + 4 * dp, h)
+                Offset(c.x - w / 2f - ann.textPx * 0.15f, c.y - h / 2f), Size(w + ann.textPx * 0.3f, h)
             )
         }
     }
@@ -318,26 +352,38 @@ private fun readableAngle(a: Offset, b: Offset): Float {
  * بُعد على الشاشة: خطوط امتداد + خط بأسهم + الرقم. [nrm] اتجاه الإزاحة
  * على الشاشة، [off] الإزاحة بالبكسل.
  */
-private fun DrawScope.dimensionLines(a: Offset, b: Offset, nrm: Pt, off: Float, dp: Float, color: Color): Pair<Offset, Offset> {
+private fun DrawScope.dimensionLines(
+    a: Offset, b: Offset, nrm: Pt, off: Float, dp: Float, color: Color, style: DimStyle = DimStyle.ARROWS
+): Pair<Offset, Offset> {
     val n = Offset(nrm.x.toFloat(), nrm.y.toFloat())
     val da = a + n * off
     val db = b + n * off
+    if (style == DimStyle.TEXT_ONLY) return da to db
     if (abs(off) > 1f) {
         val sgn = if (off >= 0) 1f else -1f
         drawLine(color, a + n * (3 * dp * sgn), da + n * (5 * dp * sgn), 1f * dp)
         drawLine(color, b + n * (3 * dp * sgn), db + n * (5 * dp * sgn), 1f * dp)
     }
     drawLine(color, da, db, 1f * dp)
-    if ((db - da).getDistance() > 20 * dp) {
-        arrowHead(db, da, 8 * dp, color)
-        arrowHead(da, db, 8 * dp, color)
+    if (style == DimStyle.ARROWS) {
+        if ((db - da).getDistance() > 20 * dp) {
+            arrowHead(db, da, 8 * dp, color)
+            arrowHead(da, db, 8 * dp, color)
+        }
+    } else {
+        // شرطة مايلة 45° عند كل طرف.
+        val len = (db - da).getDistance().coerceAtLeast(1f)
+        val dir = (db - da) / len
+        val t = (dir + Offset(dir.y, -dir.x)) * (4.5f * dp / 1.4142f)
+        drawLine(SdColors.dimText, da - t, da + t, 1.6f * dp)
+        drawLine(SdColors.dimText, db - t, db + t, 1.6f * dp)
     }
     return da to db
 }
 
 private fun DrawScope.drawEntity(
     e: SdEntity, vp: SdViewport, dp: Float, sel: Boolean, labels: LabelCollector, m: TextMeasurer,
-    std: SdStandard
+    std: SdStandard, ann: Ann
 ) {
     val color = if (sel) SdColors.selected else SdColors.object_
     val w = (if (sel) 2.5f else 1.6f) * dp
@@ -366,7 +412,8 @@ private fun DrawScope.drawEntity(
             val nrm = Pt(nw.x, -nw.y)
             val off = (e.offset * vp.scale).toFloat()
             val c = if (sel) SdColors.selected else SdColors.dim
-            val (da, db) = dimensionLines(a, b, nrm, off, dp, c)
+            val (da, db) = dimensionLines(a, b, nrm, off, dp, c,
+                if (ann.style == DimStyle.TEXT_ONLY) DimStyle.TICKS else ann.style)
             val dir = (Pt(db.x.toDouble(), db.y.toDouble()) - Pt(da.x.toDouble(), da.y.toDouble())).unit()
             val shift = e.textShift * vp.scale
             val mid = Pt((da.x + db.x) / 2.0 + dir.x * shift, (da.y + db.y) / 2.0 + dir.y * shift) + nrm * (9.0 * dp)
@@ -376,13 +423,13 @@ private fun DrawScope.drawEntity(
                 if (sel) SdColors.selected else SdColors.dimText
             )
         }
-        is SdBarEntity -> drawBar(e, vp, dp, sel, labels, m, std)
+        is SdBarEntity -> drawBar(e, vp, dp, sel, labels, m, std, ann)
     }
 }
 
 private fun DrawScope.drawBar(
     e: SdBarEntity, vp: SdViewport, dp: Float, sel: Boolean, labels: LabelCollector, m: TextMeasurer,
-    std: SdStandard
+    std: SdStandard, ann: Ann
 ) {
     val bar = e.bar
     val path = SdBarGeometry.path(bar)
@@ -393,11 +440,12 @@ private fun DrawScope.drawBar(
 
     // الوصف ("B01  13T20 @200") تحت السيخ — بيتسحب لأي مكان وبيفضل تابع للسيخ.
     run {
-        val anchorW = SdBarText.anchor(bar, SdBarText.liftFor(vp.scale, dp))
+        if (!ann.visible) return@run
+        val anchorW = SdBarText.anchor(bar, SdBarText.liftFor(ann.liftPx + (bar.diameter * vp.scale / 2).toFloat(), vp.scale))
         val a = vp.toScreen(anchorW).o()
         val ink = if (sel) SdColors.selected else SdColors.text
-        val markL = m.measure(bar.mark + "  ", TextStyle(color = SdColors.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold))
-        val descL = m.measure(SdBarText.description(bar), TextStyle(color = ink, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+        val markL = m.measure(bar.mark + "  ", TextStyle(color = if (bar.detail) SdColors.accent else SdColors.textMuted, fontSize = ann.sp(1f), fontWeight = FontWeight.Bold))
+        val descL = m.measure(SdBarText.label(bar, ann.qty[bar.mark], std), TextStyle(color = ink, fontSize = ann.sp(1.25f), fontWeight = FontWeight.Bold))
         val tw = markL.size.width + descL.size.width
         val left = a.x - tw / 2f
         val top = a.y
@@ -427,8 +475,10 @@ private fun DrawScope.drawBar(
     // سيخ صغير جداً على الشاشة: الأرقام هتغطّيه — العلامة كفاية لحد ما يكبّر.
     if (sb.width + sb.height < 40 * dp) return
 
+    if (!ann.visible) return
     val centre = vp.toScreen(path.centroid)
-    val off = 22f * dp
+    val barHalf = (bar.diameter * vp.scale / 2).toFloat()
+    val off = if (ann.style == DimStyle.TEXT_ONLY) barHalf else barHalf + ann.textPx * 1.6f
     for (s in path.segs) {
         val a = vp.toScreen(s.a).o(); val b = vp.toScreen(s.b).o()
         if (s.kind == SegKind.DIAMETER) {
@@ -443,8 +493,8 @@ private fun DrawScope.drawBar(
         var nrm = ab.unit().perpLeft()
         val anchor = vp.toScreen(s.anchor)
         if ((anchor.x - centre.x) * nrm.x + (anchor.y - centre.y) * nrm.y < 0) nrm = nrm * -1.0
-        val (da, db) = dimensionLines(a, b, nrm, off, dp, if (sel) SdColors.selected else SdColors.dim)
-        val mid = Pt((da.x + db.x) / 2.0, (da.y + db.y) / 2.0) + nrm * (9.0 * dp)
+        val (da, db) = dimensionLines(a, b, nrm, off, dp, if (sel) SdColors.selected else SdColors.dim, ann.style)
+        val mid = Pt((da.x + db.x) / 2.0, (da.y + db.y) / 2.0) + nrm * (ann.textPx * 0.75)
         labels.add(
             s.value, null, mid, nrm, readableAngle(da, db),
             LabelHit(e.id, s.kind, s.index, s.value, LabelBox(0.0, 0.0, 0.0, 0.0)),
@@ -453,10 +503,10 @@ private fun DrawScope.drawBar(
     }
 
     // أرقام زوايا الثني جوّه كل ركن — بتتداس وتتعدّل زي الأطوال.
-    for (bm in SdBarGeometry.bendMarks(bar)) {
+    if (ann.angles) for (bm in SdBarGeometry.bendMarks(bar)) {
         val v = vp.toScreen(bm.at)
         val inside = Pt(bm.inside.x, -bm.inside.y)
-        val at = v + inside * (30.0 * dp)
+        val at = v + inside * (ann.textPx * 2.2 + barHalf)
         labels.add(
             abs(bm.angle), "${SdCutting.fmt(abs(bm.angle))}°", at, inside, 0f,
             LabelHit(e.id, null, bm.index, bm.angle, LabelBox(0.0, 0.0, 0.0, 0.0), bend = true),
@@ -551,6 +601,12 @@ private fun DrawScope.drawDraft(d: SdDraft, vp: SdViewport, dp: Float, m: TextMe
                 SdTool.RECT, SdTool.STIRRUP -> {
                     polyline(listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y)), c, w, closed = true, dash = true)
                     info("${fmtLen(abs(d.b.x - d.a.x))} × ${fmtLen(abs(d.b.y - d.a.y))}", b)
+                }
+                SdTool.SELECT -> {
+                    // مستطيل التحديد: اللي جوّاه بالكامل هيتحدد.
+                    val tl = Offset(minOf(a.x, b.x), minOf(a.y, b.y))
+                    drawRect(SdColors.accent.copy(alpha = 0.08f), tl, Size(abs(b.x - a.x), abs(b.y - a.y)))
+                    polyline(listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y)), SdColors.accent, 1.5f * dp, closed = true, dash = true)
                 }
                 SdTool.CIRCLE -> {
                     drawCircle(c, (d.a.dist(d.b) * vp.scale).toFloat(), a,

@@ -8,6 +8,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -110,7 +111,7 @@ private fun Workspace(sd: SdBarsViewModel) {
         containerColor = SdColors.canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { pad ->
-        Column(Modifier.padding(pad).fillMaxSize()) {
+        Column(Modifier.padding(pad).fillMaxSize().imePadding()) {
             TopBar(
                 number = meta?.number ?: "", sub = listOfNotNull(
                     meta?.project?.ifBlank { null }, meta?.element?.ifBlank { null }
@@ -118,7 +119,13 @@ private fun Workspace(sd: SdBarsViewModel) {
                 tab = tab, onTab = { tab = it }, bbsBadge = summary.incomplete,
                 onBack = { sd.closeDrawing() },
                 onInfo = { dialog = "meta" },
-                onMenu = { key -> if (key == "settings") sd.request(SdRequest.Settings) else dialog = key }
+                onMenu = { key ->
+                    when (key) {
+                        "settings" -> sd.request(SdRequest.Settings)
+                        "detailAll" -> { sd.detailBars(null); tab = SdTab.DRAW }
+                        else -> dialog = key
+                    }
+                }
             )
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (tab == SdTab.DRAW) DrawTab(sd, st, onData = { tab = SdTab.DATA }, onExport = { dialog = it })
@@ -214,6 +221,7 @@ private fun Workspace(sd: SdBarsViewModel) {
             sd.setTool(if (stirrup) SdTool.STIRRUP else SdTool.BAR)
         }
         "tools" -> SdToolsSheet(sd) { dialog = null }
+        "display" -> SdDisplayDialog(doc.display, onDismiss = { dialog = null }) { d -> sd.setDisplay(d); dialog = null }
         else -> if (dlg != null && dlg.startsWith("bars:")) {
             val ids = dlg.removePrefix("bars:").split(',').filter { it.isNotBlank() }
             SdBarExportDialog(sd, ids) { dialog = null }
@@ -283,7 +291,10 @@ private fun TopBar(
                     item("Revisions", Icons.Filled.History, "revisions")
                     HorizontalDivider()
                     item("Export sheet (PDF / Excel)", Icons.Filled.PictureAsPdf, "export")
+                    item("Display: text & dimensions", Icons.Filled.Tune, "display")
                     item("Detailing standard", Icons.Filled.Settings, "settings")
+                    HorizontalDivider()
+                    item("Detail all bars (تفريد)", Icons.Filled.ViewModule, "detailAll")
                 }
             }
         }
@@ -352,6 +363,7 @@ private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, onData: () -> Unit, 
                 onAll = { sd.selectAllBars() },
                 onPdf = { if (multi.isNotEmpty()) onExport("bars:" + multi.joinToString(",")) },
                 onDone = { sd.setMultiMode(false) },
+                onDelete = { sd.deleteMulti() },
                 modifier = Modifier.align(Alignment.BottomCenter).padding(12.dp)
             )
             else -> {
@@ -365,6 +377,10 @@ private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, onData: () -> Unit, 
                             onDims = { if (sel is SdBarEntity) sd.openBarEditor(sel.id) else onData() },
                             onDescription = { sd.request(SdRequest.EditDescription(sel.id)) },
                             onExport = { onExport("bars:${sel.id}") },
+                            onCopy = { sd.copyBar(sel.id) },
+                            onNewMark = { sd.duplicateAsNew(sel.id) },
+                            onMirror = { lr -> sd.mirrorBar(sel.id, lr) },
+                            onDetail = { (sel as? SdBarEntity)?.let { sd.detailBars(setOf(it.bar.mark)) } },
                             onDelete = { sd.deleteSelected() }
                         )
                         Spacer(Modifier.height(10.dp))
@@ -438,7 +454,8 @@ private fun ActiveCommand(sd: SdBarsViewModel, st: SdCanvasState, tool: SdTool, 
 @Composable
 private fun SelectionCard(
     e: SdEntity, std: SdStandard,
-    onDims: () -> Unit, onDescription: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit
+    onDims: () -> Unit, onDescription: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit,
+    onCopy: () -> Unit, onNewMark: () -> Unit, onMirror: (Boolean) -> Unit, onDetail: () -> Unit
 ) {
     Column(
         Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
@@ -450,7 +467,7 @@ private fun SelectionCard(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(b.mark, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = SdColors.textMuted)
                 Spacer(Modifier.width(8.dp))
-                Text(SdBarText.description(b), fontWeight = FontWeight.Bold, fontSize = 17.sp, color = SdColors.text)
+                Text(if (b.detail) "Detail (تفريد)" else SdBarText.description(b), fontWeight = FontWeight.Bold, fontSize = 17.sp, color = SdColors.text)
                 Spacer(Modifier.weight(1f))
                 Text(
                     cut.value?.let { "L ${SdCutting.fmt(it)}" } ?: "missing data",
@@ -461,7 +478,12 @@ private fun SelectionCard(
             }
             Row(Modifier.horizontalScroll(rememberScrollState())) {
                 ActionChip("Dimensions", Icons.Filled.Straighten, onDims)
-                ActionChip("Description", Icons.Filled.TextFields, onDescription)
+                if (!b.detail) ActionChip("Description", Icons.Filled.TextFields, onDescription)
+                ActionChip("Copy", Icons.Filled.ContentCopy, onCopy)
+                ActionChip("Mirror ↔", Icons.Filled.Flip, { onMirror(true) })
+                ActionChip("Mirror ↕", Icons.Filled.Flip, { onMirror(false) })
+                if (!b.detail) ActionChip("New mark", Icons.Filled.AddBox, onNewMark)
+                if (!b.detail) ActionChip("Detail", Icons.Filled.ViewModule, onDetail)
                 ActionChip("Export", Icons.Filled.Share, onExport)
                 ActionChip("Delete", Icons.Filled.Delete, onDelete, danger = true)
             }
@@ -485,7 +507,7 @@ private fun ActionChip(label: String, icon: ImageVector, onClick: () -> Unit, da
 }
 
 @Composable
-private fun MultiBar(count: Int, onAll: () -> Unit, onPdf: () -> Unit, onDone: () -> Unit, modifier: Modifier) {
+private fun MultiBar(count: Int, onAll: () -> Unit, onPdf: () -> Unit, onDone: () -> Unit, onDelete: () -> Unit, modifier: Modifier) {
     Row(
         modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
             .background(SdColors.toolbar).padding(start = 16.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
@@ -493,9 +515,10 @@ private fun MultiBar(count: Int, onAll: () -> Unit, onPdf: () -> Unit, onDone: (
     ) {
         Column(Modifier.weight(1f)) {
             Text("$count selected", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text("Tap bars to add or remove", color = SdColors.toolbarMuted, fontSize = 11.sp)
+            Text("Drag a box or tap items · 2 fingers to move", color = SdColors.toolbarMuted, fontSize = 11.sp)
         }
-        TextButton(onClick = onAll) { Text("All", color = Color.White) }
+        TextButton(onClick = onAll, contentPadding = PaddingValues(horizontal = 8.dp)) { Text("All", color = Color.White) }
+        IconButton(onClick = onDelete, enabled = count > 0) { Icon(Icons.Filled.Delete, "Delete selected", tint = SdColors.toolbarMuted) }
         Button(
             onClick = onPdf, enabled = count > 0,
             colors = ButtonDefaults.buttonColors(containerColor = SdColors.accent)
@@ -748,15 +771,24 @@ fun SdBarExportDialog(sd: SdBarsViewModel, ids: List<String>, onDismiss: () -> U
     var busy by remember { mutableStateOf(false) }
     var file by remember { mutableStateOf<java.io.File?>(null) }
     val doc by sd.doc.collectAsStateWithLifecycle()
-    val bars = ids.mapNotNull { doc.byId(it) as? SdBarEntity }
+    val items = ids.mapNotNull { doc.byId(it) }
+    val bars = items.filterIsInstance<SdBarEntity>()
+    val qty = remember(doc) { doc.quantityByMark() }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color.White,
-        title = { Text(if (bars.size == 1) "Export ${bars[0].bar.mark}" else "Export ${bars.size} bars") },
+        title = {
+            Text(
+                if (items.size == 1 && bars.size == 1) "Export ${bars[0].bar.mark}"
+                else "Export ${items.size} item(s)" + if (bars.isNotEmpty()) " · ${bars.size} bar(s)" else ""
+            )
+        },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(bars.joinToString("   ") { "${it.bar.mark}: ${SdBarText.description(it.bar)}" },
-                    fontSize = 13.sp, color = SdColors.textMuted)
+                if (bars.isNotEmpty()) Text(
+                    bars.joinToString("   ") { "${it.bar.mark}: ${SdBarText.label(it.bar, qty[it.bar.mark], doc.standard)}" },
+                    fontSize = 13.sp, color = SdColors.textMuted, maxLines = 3
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     ExportCard("Image", "PNG · 4000 px", Icons.Filled.Visibility, Modifier.weight(1f), enabled = !busy) {
                         busy = true; sd.exportBars(ids, pdf = false) { f -> busy = false; file = f; f?.let(sd::share) }
@@ -845,5 +877,49 @@ fun SdToolsSheet(sd: SdBarsViewModel, onDismiss: () -> Unit) {
             }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } }
+    )
+}
+
+/** إعدادات العرض: حجم الكتابة مع الزوم، شكل الأبعاد، الزوايا والوحدة. */
+@Composable
+fun SdDisplayDialog(current: SdDisplay, onDismiss: () -> Unit, onOk: (SdDisplay) -> Unit) {
+    var d by remember { mutableStateOf(current) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = Color.White,
+        title = { Text("Display") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                SdSectionTitle("Text size")
+                TextScaling.entries.forEach { t ->
+                    Row(Modifier.fillMaxWidth().clickable { d = d.copy(textScaling = t) }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = d.textScaling == t, onClick = { d = d.copy(textScaling = t) })
+                        Text(t.label, color = SdColors.text, fontSize = 14.sp)
+                    }
+                }
+                SdNumberField(
+                    if (d.textScaling == TextScaling.DRAWING) "Text height on drawing" else "Text size (70 = normal)",
+                    d.textHeight, { v -> v?.let { if (it in 5.0..1000.0) d = d.copy(textHeight = it) } },
+                    Modifier.fillMaxWidth(), suffix = if (d.textScaling == TextScaling.DRAWING) "mm" else ""
+                )
+                SdSectionTitle("Dimensions")
+                DimStyle.entries.forEach { st ->
+                    Row(Modifier.fillMaxWidth().clickable { d = d.copy(dimStyle = st) }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = d.dimStyle == st, onClick = { d = d.copy(dimStyle = st) })
+                        Text(st.label, color = SdColors.text, fontSize = 14.sp)
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Show bend angles", Modifier.weight(1f), color = SdColors.text)
+                    Switch(checked = d.showAngles, onCheckedChange = { d = d.copy(showAngles = it) })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Write \"mm\" after numbers", Modifier.weight(1f), color = SdColors.text)
+                    Switch(checked = d.showUnits, onCheckedChange = { d = d.copy(showUnits = it) })
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { onOk(d) }) { Text("Apply") } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

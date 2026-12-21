@@ -134,6 +134,7 @@ object SdPdfExporter {
         c.clipRect(area.x.toFloat(), area.y.toFloat(), area.right.toFloat(), area.bottom.toFloat())
 
         val objPaint = stroke(W_OBJ)
+        val qty = doc.quantityByMark()
         for (e in doc.entities) {
             when (e) {
                 is SdLine -> line(c, px(e.a), px(e.b), objPaint)
@@ -153,13 +154,13 @@ object SdPdfExporter {
                     val label = e.textOverride ?: fmt(e.value)
                     dimension(c, px(e.a), px(e.b), Pt(n2.x, -n2.y), e.offset * k, label, e.textShift * k)
                 }
-                is SdBarEntity -> drawBar(c, e.bar, doc.standard, ::px, k)
+                is SdBarEntity -> drawBar(c, e.bar, doc.standard, ::px, k, qty[e.bar.mark])
             }
         }
         c.restore()
     }
 
-    private fun drawBar(c: Canvas, bar: SdBar, std: SdStandard, px: (Pt) -> Pt, k: Double) {
+    private fun drawBar(c: Canvas, bar: SdBar, std: SdStandard, px: (Pt) -> Pt, k: Double, totalQty: Int?) {
         val path = SdBarGeometry.path(bar)
         val pts = path.points.map(px)
         poly(c, pts, false, stroke(W_BAR, BAR))
@@ -178,7 +179,7 @@ object SdPdfExporter {
         }
         // علامة السيخ: "B01 – 4 T12" فوق الشكل.
         val bb = Bounds.of(pts)
-        val tag = "${bar.mark} – ${SdBarText.description(bar)}"
+        val tag = "${bar.mark} – ${SdBarText.label(bar, totalQty, std)}"
         val tp = text(3.0, BAR, bold = true)
         c.drawText(tag, bb.minX.toFloat(), (bb.minY - 7.0).toFloat(), tp)
     }

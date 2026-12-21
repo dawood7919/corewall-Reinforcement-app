@@ -56,35 +56,54 @@ object SdBbs {
                 " lap=${bar.lap?.let(SdCutting::fmt) ?: "?"}"
         }
         val parts = mutableListOf<String>()
-        bar.startHook?.let { parts += "h1=${SdCutting.fmt(it.length)}" }
+        bar.startHook?.let { parts += endText("h1", it) }
         bar.legs.forEachIndexed { i, leg ->
             val n = SdShapes.legName(i)
             parts += if (leg.isArc) "$n=R${SdCutting.fmt(leg.arcRadius!!)}/${SdCutting.fmt(leg.arcSweepDeg!!)}°"
             else "$n=${SdCutting.fmt(leg.length)}"
         }
-        bar.endHook?.let { parts += "h2=${SdCutting.fmt(it.length)}" }
+        bar.endHook?.let { parts += endText("h2", it) }
         return parts.joinToString(" ")
     }
 
-    /** كل صفوف الرسمة بترتيب الرسم. */
-    fun rows(doc: SdDocument, defaultElement: String = ""): List<BbsRow> =
-        doc.bars.mapIndexed { i, e ->
-            val bar = e.bar
+    private fun endText(n: String, h: Hook): String =
+        if (h.type == HookType.CRANK) "$n=crank ${SdCutting.fmt(h.offset)}/${SdCutting.fmt(h.length)}"
+        else "$n=${SdCutting.fmt(h.length)}"
+
+    /**
+     * صفوف الرسمة: صف لكل علامة (زي Position في ASD) — النسخ بنفس العلامة
+     * بتتجمع أعدادها. رسومات التفريد مش داخلة (دي عرض بس). لو علامة واحدة
+     * عليها شكلين مختلفين (كتبت نفس العلامة بإيدك) بيطلعوا صفين.
+     */
+    fun rows(doc: SdDocument, defaultElement: String = ""): List<BbsRow> {
+        val groups = LinkedHashMap<List<Any?>, MutableList<SdBarEntity>>()
+        for (e in doc.bars) {
+            if (e.bar.detail) continue
+            val b = e.bar
+            val key = listOf(b.mark, b.diameter, b.grade, b.shape, b.legs, b.bends, b.startHook, b.endHook,
+                b.bendRadius, b.circleDiameter, b.lap, b.cuttingOverride)
+            groups.getOrPut(key) { mutableListOf() } += e
+        }
+        val detailIds = doc.bars.filter { it.bar.detail }.groupBy { it.bar.mark }
+        return groups.values.mapIndexed { i, g ->
+            val bar = g.first().bar
             val cut = SdCutting.compute(bar, doc.standard)
+            val q = g.sumOf { it.bar.quantity }
             BbsRow(
                 no = i + 1,
-                entityIds = listOf(e.id),
+                entityIds = g.map { it.id } + (detailIds[bar.mark]?.map { it.id } ?: emptyList()),
                 mark = bar.mark,
                 shape = bar.shape,
                 diameter = bar.diameter,
                 dimensions = dimensionsText(bar),
-                quantity = bar.quantity,
+                quantity = q,
                 cuttingLength = cut.value,
                 unitWeight = SdWeight.unitWeight(bar.diameter),
                 element = bar.element.ifBlank { defaultElement },
-                status = if (bar.quantity <= 0) CutStatus.INCOMPLETE else cut.status
+                status = if (q <= 0) CutStatus.INCOMPLETE else cut.status
             )
         }
+    }
 
     /**
      * تجميع المتشابه: نفس العلامة والقطر والشكل والأبعاد وطول القص والعنصر =

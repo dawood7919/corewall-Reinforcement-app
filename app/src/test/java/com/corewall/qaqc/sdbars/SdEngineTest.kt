@@ -234,9 +234,11 @@ class SdEngineTest {
         assertEquals(2, g.size)
         assertEquals(5, g.first { it.mark == "B10" }.quantity)
         assertEquals(listOf("e0", "e1"), g.first { it.mark == "B10" }.entityIds)
-        assertEquals(listOf("B2", "B10", "B10"), SdBbs.apply(rows, BbsQuery(sort = BbsSort.MARK)).map { it.mark })
+        // نفس العلامة = صف واحد دايماً (زي Position في ASD).
+        assertEquals(2, rows.size)
+        assertEquals(listOf("B2", "B10"), SdBbs.apply(rows, BbsQuery(sort = BbsSort.MARK)).map { it.mark })
         assertEquals(1, SdBbs.apply(rows, BbsQuery(diameter = 16)).size)
-        assertEquals(2, SdBbs.apply(rows, BbsQuery(search = "b10")).size)
+        assertEquals(1, SdBbs.apply(rows, BbsQuery(search = "b10")).size)
     }
 
     // ───────────────────────────── التحويلات والالتقاط والاختيار
@@ -505,5 +507,82 @@ class SdEngineTest {
         val a2 = SdBarText.anchor(moved, 150.0)
         assertEquals(1600.0, a2.x, 1e-6)
         assertEquals(200.0, a2.y, 1e-6)
+    }
+
+    private fun lBar(mark: String = "B01", q: Int = 4) = SdShapes.create(BarShape.STRAIGHT, mark, 16, q, Pt(0.0, 0.0))
+        .copy(legs = listOf(Leg(1200.0), Leg(600.0)), bends = listOf(90.0), shape = BarShape.L_SHAPE)
+
+    @Test fun copiesShareMarkShapeAndBbsRow() {
+        val a = SdBarEntity("a", lBar(q = 4))
+        val b = SdBarEntity("b", lBar(q = 6).copy(origin = Pt(3000.0, 0.0)))
+        var doc = SdDocument(listOf(a, b))
+        val rows = SdBbs.rows(doc)
+        assertEquals(1, rows.size)
+        assertEquals(10, rows[0].quantity)
+        // تعديل الشكل في نسخة واحدة بيتطبّق على كل نسخ العلامة، والعدد لكل نسخة لوحده.
+        doc = doc.replace(a.copy(bar = SdShapes.setLeg(a.bar, 0, 1500.0)))
+        val bb = (doc.byId("b") as SdBarEntity).bar
+        assertEquals(1500.0, bb.legs[0].length, 1e-9)
+        assertEquals(6, bb.quantity)
+        assertEquals(Pt(3000.0, 0.0), bb.origin)
+        // تغيير العدد بس مش بيلمس التانية.
+        doc = doc.replace((doc.byId("a") as SdBarEntity).let { it.copy(bar = it.bar.copy(quantity = 9)) })
+        assertEquals(6, (doc.byId("b") as SdBarEntity).bar.quantity)
+        assertEquals(15, SdBbs.rows(doc)[0].quantity)
+    }
+
+    @Test fun mirrorReflectsGeometryAndKeepsBounds() {
+        val e = SdBarEntity("a", lBar())
+        val before = SdBarGeometry.path(e.bar).bounds
+        val m = SdTransform.mirrorBar(e, leftRight = true)
+        val after = SdBarGeometry.path(m.bar)
+        assertEquals(before.minX, after.bounds.minX, 1e-6)
+        assertEquals(before.maxX, after.bounds.maxX, 1e-6)
+        assertEquals(before.minY, after.bounds.minY, 1e-6)
+        // كل نقطة = انعكاس نقطة من الأصل حوالين المحور الرأسي.
+        val cx = before.center.x
+        val orig = SdBarGeometry.path(e.bar).points.map { Pt(2 * cx - it.x, it.y) }
+        for (p in after.points) assertTrue(orig.any { it.dist(p) < 1e-6 })
+        assertTrue(SdMarks.sameShape(e.bar, m.bar))
+        // مرتين = الأصل.
+        val back = SdBarGeometry.path(SdTransform.mirrorBar(m, true).bar).points
+        SdBarGeometry.path(e.bar).points.zip(back).forEach { (x, y) -> assertEquals(0.0, x.dist(y), 1e-6) }
+        // فوق/تحت
+        val v = SdBarGeometry.path(SdTransform.mirrorBar(e, false).bar)
+        val cy = before.center.y
+        val orig2 = SdBarGeometry.path(e.bar).points.map { Pt(it.x, 2 * cy - it.y) }
+        for (p in v.points) assertTrue(orig2.any { it.dist(p) < 1e-6 })
+    }
+
+    @Test fun detailingAddsOneViewPerMarkOutsideBbs() {
+        val doc = SdDocument(listOf(
+            SdBarEntity("a", lBar("B01", 4)), SdBarEntity("b", lBar("B01", 6).copy(origin = Pt(3000.0, 0.0))),
+            SdBarEntity("c", lBar("B02", 2).copy(diameter = 12, origin = Pt(0.0, 2000.0)))
+        ))
+        var n = 0
+        val details = SdDetailing.create(doc) { "d${n++}" }
+        assertEquals(2, details.size)
+        assertTrue(details.all { it.bar.detail })
+        val all = details.fold(doc) { d, e -> d.add(e) }
+        val rows = SdBbs.rows(all)
+        assertEquals(2, rows.size)
+        assertEquals(10, rows.first { it.mark == "B01" }.quantity)
+        // تحت الرسمة
+        val drawingMinY = doc.entities.minOf { SdHit.bounds(it).minY }
+        assertTrue(details.all { SdHit.bounds(it).maxY < drawingMinY })
+        // مرة تانية مايتكررش
+        assertEquals(0, SdDetailing.create(all) { "x" }.size)
+        // التفريد بيكتب العدد الكلي وطول القص
+        assertTrue(SdBarText.label(details[0].bar, all.quantityByMark()["B01"], all.standard).startsWith("10T16  L="))
+    }
+
+    @Test fun windowSelectsOnlyFullyInside() {
+        val doc = SdDocument(listOf(
+            SdLine("l1", Pt(0.0, 0.0), Pt(100.0, 0.0)),
+            SdLine("l2", Pt(0.0, 0.0), Pt(5000.0, 0.0)),
+            SdBarEntity("b", lBar().copy(origin = Pt(200.0, 200.0)))
+        ))
+        val ids = SdHit.inside(doc, Pt(-50.0, -50.0), Pt(2500.0, 2500.0))
+        assertEquals(setOf("l1", "b"), ids.toSet())
     }
 }

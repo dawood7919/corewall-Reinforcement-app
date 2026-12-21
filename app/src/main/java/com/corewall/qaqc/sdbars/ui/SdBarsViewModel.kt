@@ -210,18 +210,86 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
     fun setMultiMode(on: Boolean) {
         _multiMode.value = on
         if (on) {
-            _multi.value = setOfNotNull(_selection.value?.takeIf { _doc.value.byId(it) is SdBarEntity })
+            _multi.value = setOfNotNull(_selection.value?.takeIf { _doc.value.byId(it) != null })
             _selection.value = null
             _barEditor.value = null
         } else _multi.value = emptySet()
     }
 
     fun toggleMulti(id: String) {
-        if (_doc.value.byId(id) !is SdBarEntity) return
+        if (_doc.value.byId(id) == null) return
         _multi.value = if (id in _multi.value) _multi.value - id else _multi.value + id
     }
 
-    fun selectAllBars() { _multi.value = _doc.value.bars.map { it.id }.toSet() }
+    fun selectAllBars() { _multi.value = _doc.value.entities.map { it.id }.toSet() }
+
+    /** تحديد بمستطيل: كل اللي جوّه المستطيل بالكامل بيتضاف للمختار. */
+    fun selectWindow(a: Pt, b: Pt) {
+        val ids = SdHit.inside(_doc.value, a, b)
+        if (ids.isEmpty()) { _message.value = "Nothing fully inside the box"; return }
+        _multi.value = _multi.value + ids
+    }
+
+    fun clearMulti() { _multi.value = emptySet() }
+
+    fun deleteMulti() {
+        val ids = _multi.value
+        if (ids.isEmpty()) return
+        deleteEntities(ids)
+        _multi.value = emptySet()
+    }
+
+    // ═══════════════════════════════════════ نسخ / عكس / تفريد (زي ASD)
+
+    /**
+     * نسخة بنفس العلامة — زي Copy في ASD: نفس التشكيل (Position)، والجدول
+     * بيجمع العدد. بتتحط جنب الأصل وتتحدد عشان تسحبها لمكانها.
+     */
+    fun copyBar(id: String) {
+        val e = _doc.value.byId(id) as? SdBarEntity ?: return
+        val b = SdHit.bounds(e)
+        val shift = Pt(b.width + maxOf(300.0, b.width * 0.15), 0.0)
+        val c = SdBarEntity(SdIds.next("b"), e.bar.copy(origin = e.bar.origin + shift))
+        edit { it.add(c) }
+        _selection.value = c.id
+        _focus.value = c.id
+        _message.value = "Copied as ${e.bar.mark} — same mark, BBS adds the quantity"
+    }
+
+    /** نسخة بعلامة جديدة — تشكيل مستقل تقدر تغيّره من غير ما يأثر على الأصل. */
+    fun duplicateAsNew(id: String) {
+        val e = _doc.value.byId(id) as? SdBarEntity ?: return
+        val b = SdHit.bounds(e)
+        val mark = _doc.value.nextMark()
+        val shift = Pt(b.width + maxOf(300.0, b.width * 0.15), 0.0)
+        val c = SdBarEntity(SdIds.next("b"), e.bar.copy(origin = e.bar.origin + shift, mark = mark, detail = false))
+        edit { it.add(c) }
+        _selection.value = c.id
+        _focus.value = c.id
+        _message.value = "New mark $mark"
+    }
+
+    /** Mirror مكانه (يمين↔شمال أو فوق↔تحت). نفس التشكيل، نفس العلامة. */
+    fun mirrorBar(id: String, leftRight: Boolean) {
+        val e = _doc.value.byId(id) as? SdBarEntity ?: return
+        edit { it.replace(SdTransform.mirrorBar(e, leftRight)) }
+    }
+
+    /**
+     * تفريد: كل علامة بتترسم لوحدها تحت الرسم بأبعادها وعددها الكلي وطول
+     * القص (زي Reinforcement elevation في ASD). [marks] null = كل العلامات.
+     */
+    fun detailBars(marks: Set<String>?) {
+        val add = SdDetailing.create(_doc.value, marks) { SdIds.next("b") }
+        if (add.isEmpty()) {
+            _message.value = if (_doc.value.bars.any { !it.bar.detail }) "Already detailed" else "Draw a bar first"
+            return
+        }
+        edit { d -> add.fold(d) { acc, e -> acc.add(e) } }
+        _message.value = "Detailed ${add.size} mark(s) below the drawing"
+    }
+
+    fun setDisplay(d: SdDisplay) = edit { it.copy(display = d) }
 
     // ═══════════════════════════════════════ كانات ووصف
 
@@ -258,18 +326,19 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
     fun exportBars(ids: Collection<String>, pdf: Boolean, onDone: (File?) -> Unit) {
         val m = _meta.value
         val doc = _doc.value
-        val bars = doc.bars.filter { it.id in ids }.map { it.bar }
-        if (bars.isEmpty()) { _message.value = "Select at least one bar"; onDone(null); return }
+        val list = doc.entities.filter { it.id in ids }
+        if (list.isEmpty()) { _message.value = "Select something to export"; onDone(null); return }
+        val bars = list.filterIsInstance<SdBarEntity>()
         viewModelScope.launch {
             val res = withContext(Dispatchers.Default) {
                 runCatching {
                     val name = safeName(m?.number ?: "SD") + "-" +
-                        (if (bars.size == 1) safeName(bars[0].mark) else "${bars.size}bars") +
+                        (if (list.size == 1 && bars.size == 1) safeName(bars[0].bar.mark) else "${list.size}items") +
                         if (pdf) ".pdf" else ".png"
                     val f = File(exportDir(), name)
                     val title = listOfNotNull(m?.project?.ifBlank { null }, m?.number, m?.element?.ifBlank { null }).joinToString(" · ")
-                    if (pdf) SdBarExporter.exportPdf(bars, doc.standard, title, f)
-                    else SdBarExporter.exportPng(bars, doc.standard, title, f)
+                    val job = SdBarExporter.Job(list, doc.standard, doc.display, doc.quantityByMark(), title)
+                    if (pdf) SdBarExporter.exportPdf(job, f) else SdBarExporter.exportPng(job, f)
                 }
             }
             res.onFailure { _message.value = "Export failed: ${it.message ?: it::class.java.simpleName}" }

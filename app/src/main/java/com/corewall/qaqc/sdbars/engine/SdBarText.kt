@@ -12,10 +12,17 @@ object SdBarText {
     fun description(bar: SdBar): String = bar.description?.takeIf { it.isNotBlank() } ?: auto(bar)
 
     /**
-     * المسافة الافتراضية تحت السيخ على الشاشة (~60dp) بالمليمتر — بعد أرقام
-     * الأبعاد اللي تحت السيخ عشان مايتداخلوش. [scale] بكسل لكل مم.
+     * النص اللي بيتكتب على الرسم. التفريد بيكتب العدد الكلي للعلامة وطول
+     * القص: "26T20  L=4200". [totalQty] = إجمالي العلامة في الرسمة.
      */
-    fun liftFor(scale: Double, dp: Float): Double = 60.0 * dp / scale.coerceAtLeast(1e-9)
+    fun label(bar: SdBar, totalQty: Int?, std: SdStandard): String {
+        if (!bar.detail) return description(bar)
+        val cut = SdCutting.compute(bar, std).value
+        return "${totalQty ?: 0}T${bar.diameter}  L=" + (cut?.let { SdCutting.fmt(it) } ?: "?")
+    }
+
+    /** المسافة الافتراضية تحت السيخ بالمليمتر لمسافة [px] بكسل على الشاشة ([scale] بكسل/مم). */
+    fun liftFor(px: Float, scale: Double): Double = px / scale.coerceAtLeast(1e-9)
 
     /** الإزاحة الافتراضية: الوصف تحت السيخ بمسافة [lift] (مم بالعالم). */
     fun defaultOffset(lift: Double): Pt = Pt(0.0, -lift)

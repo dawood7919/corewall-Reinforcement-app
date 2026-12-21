@@ -41,6 +41,8 @@ class SdCanvasState {
     /** بتتكتب من الرسم في كل إطار؛ مش State عشان ماتعملش إعادة رسم. */
     var labelHits: List<LabelHit> = emptyList()
     var fitSeen = -1
+    /** مسافة الوصف الافتراضية (بكسل) من آخر رسم — للسحب. */
+    var annLiftPx = 60f
 
     val ready get() = widthPx > 0 && heightPx > 0
 
@@ -80,7 +82,7 @@ class SdInteraction(
     private val slopPx: Float,
     private val dp: Float
 ) {
-    private enum class Mode { NONE, PAN, MOVE, HANDLE, DIM_LABEL, DESC_DRAG, ERASE, DRAW_TWO, DRAW_FREE, TAP }
+    private enum class Mode { NONE, PAN, MOVE, HANDLE, DIM_LABEL, DESC_DRAG, WINDOW, ERASE, DRAW_TWO, DRAW_FREE, TAP }
 
     private var mode = Mode.NONE
     private var downScreen = Pt(0.0, 0.0)
@@ -136,10 +138,12 @@ class SdInteraction(
         when (val tool = sd.tool.value) {
             SdTool.PAN -> mode = Mode.PAN
             SdTool.SELECT -> {
-                // اختيار متعدد: النقرة على سيخ بتضيفه/تشيله، والسحب بيحرّك اللوحة.
+                // اختيار متعدد: النقرة بتضيف/تشيل، والسحب بيرسم مستطيل تحديد
+                // (اللي جوّاه بالكامل بيتحدد). التحريك بصباعين.
                 if (sd.multiMode.value) {
-                    mode = Mode.PAN
+                    mode = Mode.WINDOW
                     pickedId = SdHit.pick(world, doc, tolMm())?.id
+                    st.draft = SdDraft.Two(SdTool.SELECT, world, world)
                     return
                 }
                 // الوصف أولاً: هو اللي المهندس بيمسكه ويحرّكه.
@@ -196,6 +200,7 @@ class SdInteraction(
         if (!moved && screen.dist(downScreen) > slopPx) moved = true
         when (mode) {
             Mode.PAN -> if (moved) st.vp = st.vp.pan(screen.x - lastScreen.x, screen.y - lastScreen.y)
+            Mode.WINDOW -> if (moved) (st.draft as? SdDraft.Two)?.let { st.draft = it.copy(b = st.vp.toWorld(screen)) }
             Mode.MOVE -> if (moved) {
                 val id = pickedId ?: return
                 if (!checkpointed) { sd.checkpoint(); checkpointed = true; sd.select(id) }
@@ -244,7 +249,7 @@ class SdInteraction(
                 moveApplied = total
                 sd.live { d ->
                     val e = d.byId(id) as? SdBarEntity ?: return@live d
-                    val off = (e.bar.labelOffset ?: SdBarText.defaultOffset(SdBarText.liftFor(st.vp.scale, dp))) + inc
+                    val off = (e.bar.labelOffset ?: SdBarText.defaultOffset(SdBarText.liftFor(st.annLiftPx + (e.bar.diameter * st.vp.scale / 2).toFloat(), st.vp.scale))) + inc
                     d.replace(e.copy(bar = e.bar.copy(labelOffset = off)))
                 }
             }
@@ -271,6 +276,12 @@ class SdInteraction(
         when (mode) {
             Mode.PAN -> if (!moved && tool == SdTool.SELECT) {
                 if (sd.multiMode.value) pickedId?.let(sd::toggleMulti) else sd.select(null)
+            }
+            Mode.WINDOW -> {
+                val d = st.draft as? SdDraft.Two
+                st.draft = null
+                if (moved && d != null) sd.selectWindow(d.a, st.vp.toWorld(screen))
+                else pickedId?.let(sd::toggleMulti)
             }
             Mode.DESC_DRAG -> if (!moved) pickedId?.let { sd.select(it); sd.request(SdRequest.EditDescription(it)) }
             Mode.MOVE -> if (!moved) sd.select(pickedId)
@@ -300,6 +311,7 @@ class SdInteraction(
         when (mode) {
             Mode.DRAW_FREE -> st.draft = null
             Mode.DRAW_TWO -> if (startedDraft) st.draft = null
+            Mode.WINDOW -> st.draft = null
             else -> Unit
         }
         mode = Mode.NONE
