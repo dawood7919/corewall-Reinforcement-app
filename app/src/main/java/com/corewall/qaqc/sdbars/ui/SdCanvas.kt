@@ -50,6 +50,7 @@ import kotlin.math.floor
 fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifier) {
     val doc by sd.doc.collectAsStateWithLifecycle()
     val selection by sd.selection.collectAsStateWithLifecycle()
+    val multi by sd.multi.collectAsStateWithLifecycle()
     val grid by sd.grid.collectAsStateWithLifecycle()
     val tool by sd.tool.collectAsStateWithLifecycle()
     val focus by sd.focus.collectAsStateWithLifecycle()
@@ -136,7 +137,7 @@ fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifi
         val hits = mutableListOf<LabelHit>()
         val labels = LabelCollector(measurer, dp, doc.standard.showUnits)
         for (e in doc.entities) {
-            val sel = e.id == selection
+            val sel = e.id == selection || e.id in multi
             drawEntity(e, vp, dp, sel, labels, measurer, doc.standard)
         }
         labels.flush(this, hits)
@@ -144,7 +145,7 @@ fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifi
         selection?.let { id -> doc.byId(id)?.let { drawHandles(it, vp, dp) } }
         st.draft?.let { drawDraft(it, vp, dp, measurer) }
         st.cursor?.let { if (st.draft != null || tool != SdTool.SELECT) drawSnap(it, st.snapKind, vp, dp) }
-        drawRulers(vp, dp, measurer)
+        // من غير مساطر: الشاشة أنضف، والإحداثيات في الركن.
     }
 }
 
@@ -254,6 +255,8 @@ private fun DrawScope.drawRulers(vp: SdViewport, dp: Float, m: TextMeasurer) {
  * وبتتوزّع مع بعض عشان مايغطّوش على بعض.
  */
 private class LabelCollector(val m: TextMeasurer, val dp: Float, val units: Boolean) {
+    /** أماكن ثابتة (الوصف) — مش بتتزق، بس لازم تتداس. */
+    val extraHits = mutableListOf<LabelHit>()
     class Item(
         val text: String, val center: Pt, val push: Pt, val angle: Float,
         val hit: LabelHit?, val color: Color
@@ -289,6 +292,8 @@ private class LabelCollector(val m: TextMeasurer, val dp: Float, val units: Bool
             }
             it.hit?.let { h -> out += h.copy(box = b) }
         }
+        // الوصف في الآخر: lastOrNull في الالتقاط بيدّيله الأولوية.
+        out += extraHits
     }
 
     private fun DrawScope.drawRoundRectBehind(c: Offset, w: Float, h: Float, angle: Float) {
@@ -386,12 +391,34 @@ private fun DrawScope.drawBar(
     drawRebar(path.points, bar, std, vp, dp, sel)
     val sb = Bounds.of(pts.map { Pt(it.x.toDouble(), it.y.toDouble()) })
 
-    // العلامة فوق الشكل: "B01 · 4T12".
-    val tag = m.measure(
-        "${bar.mark} · ${bar.quantity}T${bar.diameter}",
-        TextStyle(color = color, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-    )
-    drawText(tag, topLeft = Offset(sb.minX.toFloat(), (sb.minY - 30 * dp - tag.size.height).toFloat()))
+    // الوصف ("B01  13T20 @200") بخط إشارة — بيتسحب لمكانه.
+    run {
+        val anchorW = SdBarText.anchor(bar)
+        val a = vp.toScreen(anchorW).o()
+        val target = vp.toScreen(SdBarText.leaderTarget(bar, anchorW)).o()
+        val markL = m.measure(bar.mark + "  ", TextStyle(color = SdColors.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold))
+        val descL = m.measure(SdBarText.description(bar), TextStyle(color = if (sel) SdColors.selected else SdColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+        val tw = markL.size.width + descL.size.width
+        val left = a.x - tw / 2f
+        val baseY = a.y
+        val top = baseY - descL.size.height
+        drawRect(Color.White.copy(alpha = 0.85f), Offset(left - 4 * dp, top - 2 * dp), Size(tw + 8 * dp, descL.size.height + 6 * dp))
+        drawText(markL, topLeft = Offset(left, baseY - markL.size.height - 1 * dp))
+        drawText(descL, topLeft = Offset(left + markL.size.width, top))
+        val lineC = if (sel) SdColors.selected else SdColors.text
+        val ul = baseY + 2 * dp
+        drawLine(lineC, Offset(left, ul), Offset(left + tw, ul), 1.4f * dp)
+        val from = Offset(if (target.x < a.x) left else left + tw, ul)
+        if ((from - target).getDistance() > 6 * dp) {
+            drawLine(lineC, from, target, 1.2f * dp)
+            drawCircle(lineC, 3 * dp, target)
+        }
+        labels.extraHits += LabelHit(
+            e.id, null, 0, 0.0,
+            LabelBox(a.x.toDouble(), (top + descL.size.height / 2f).toDouble(), tw + 12.0 * dp, descL.size.height + 12.0 * dp),
+            desc = true
+        )
+    }
 
     // سيخ صغير جداً على الشاشة: الأرقام هتغطّيه — العلامة كفاية لحد ما يكبّر.
     if (sb.width + sb.height < 40 * dp) return
@@ -517,7 +544,7 @@ private fun DrawScope.drawDraft(d: SdDraft, vp: SdViewport, dp: Float, m: TextMe
         is SdDraft.Two -> {
             val a = vp.toScreen(d.a).o(); val b = vp.toScreen(d.b).o()
             when (d.tool) {
-                SdTool.RECT -> {
+                SdTool.RECT, SdTool.STIRRUP -> {
                     polyline(listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y)), c, w, closed = true, dash = true)
                     info("${fmtLen(abs(d.b.x - d.a.x))} × ${fmtLen(abs(d.b.y - d.a.y))}", b)
                 }

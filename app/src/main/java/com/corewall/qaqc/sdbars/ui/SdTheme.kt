@@ -16,9 +16,15 @@ object SdColors {
     val toolbarMuted = Color(0xFF9DB4CF)
     val toolActive = Color(0xFF2F7BE0)
 
-    val canvas = Color(0xFFFAFBFC)
-    val gridMinor = Color(0xFFE7ECF2)
-    val gridMajor = Color(0xFFCCD6E2)
+    // واجهة فاتحة مودرن
+    val page = Color(0xFFF5F7FA)
+    val accent = Color(0xFF2563EB)
+    val accentSoft = Color(0xFFE0EAFF)
+    val outline = Color(0xFFE3E8EF)
+
+    val canvas = Color(0xFFFCFDFE)
+    val gridMinor = Color(0xFFF0F3F7)
+    val gridMajor = Color(0xFFDFE6EE)
     val axisX = Color(0xFFE57373)
     val axisY = Color(0xFF81C784)
     val ruler = Color(0xF00D2B4E)

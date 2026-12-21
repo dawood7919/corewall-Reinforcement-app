@@ -178,7 +178,7 @@ object SdPdfExporter {
         }
         // علامة السيخ: "B01 – 4 T12" فوق الشكل.
         val bb = Bounds.of(pts)
-        val tag = "${bar.mark} – ${bar.quantity} T${bar.diameter}"
+        val tag = "${bar.mark} – ${SdBarText.description(bar)}"
         val tp = text(3.0, BAR, bold = true)
         c.drawText(tag, bb.minX.toFloat(), (bb.minY - 7.0).toFloat(), tp)
     }

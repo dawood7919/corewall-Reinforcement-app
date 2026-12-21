@@ -21,7 +21,9 @@ data class LabelHit(
     val value: Double,
     val box: LabelBox,
     /** رقم زاوية ثنية (مش طول) — [index] رقم الثنية. */
-    val bend: Boolean = false
+    val bend: Boolean = false,
+    /** وصف السيخ ("13T20 @200") — بيتسحب لمكانه، والنقرة بتعدّله. */
+    val desc: Boolean = false
 )
 
 /**
@@ -78,7 +80,7 @@ class SdInteraction(
     private val slopPx: Float,
     private val dp: Float
 ) {
-    private enum class Mode { NONE, PAN, MOVE, HANDLE, DIM_LABEL, ERASE, DRAW_TWO, DRAW_FREE, TAP }
+    private enum class Mode { NONE, PAN, MOVE, HANDLE, DIM_LABEL, DESC_DRAG, ERASE, DRAW_TWO, DRAW_FREE, TAP }
 
     private var mode = Mode.NONE
     private var downScreen = Pt(0.0, 0.0)
@@ -134,6 +136,18 @@ class SdInteraction(
         when (val tool = sd.tool.value) {
             SdTool.PAN -> mode = Mode.PAN
             SdTool.SELECT -> {
+                // اختيار متعدد: النقرة على سيخ بتضيفه/تشيله، والسحب بيحرّك اللوحة.
+                if (sd.multiMode.value) {
+                    mode = Mode.PAN
+                    pickedId = SdHit.pick(world, doc, tolMm())?.id
+                    return
+                }
+                // الوصف أولاً: هو اللي المهندس بيمسكه ويحرّكه.
+                hitLabel(screen)?.takeIf { it.desc }?.let { l ->
+                    mode = Mode.DESC_DRAG; pickedId = l.entityId; tapLabel = l
+                    moveStartWorld = world; moveApplied = Pt(0.0, 0.0)
+                    return
+                }
                 val sel = sd.selection.value?.let { doc.byId(it) }
                 if (sel != null) {
                     val idx = SdTransform.handles(sel).indexOfFirst { st.vp.toScreen(it).dist(screen) < 22 * dp }
@@ -159,7 +173,7 @@ class SdInteraction(
             }
             SdTool.ERASER -> { mode = Mode.ERASE; eraseAt(screen) }
             SdTool.PEN -> { mode = Mode.DRAW_FREE; st.draft = SdDraft.Free(listOf(world)) }
-            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION -> {
+            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION, SdTool.STIRRUP -> {
                 mode = Mode.DRAW_TWO
                 val d = st.draft as? SdDraft.Two
                 if (d == null || d.tool != tool) {
@@ -222,6 +236,18 @@ class SdInteraction(
                 val shift = midRel.x * dir.x + midRel.y * dir.y
                 sd.live { d -> d.replace(dim.copy(offset = off, textShift = shift)) }
             }
+            Mode.DESC_DRAG -> if (moved) {
+                val id = pickedId ?: return
+                if (!checkpointed) { sd.checkpoint(); checkpointed = true; sd.select(id) }
+                val total = st.vp.toWorld(screen) - moveStartWorld
+                val inc = total - moveApplied
+                moveApplied = total
+                sd.live { d ->
+                    val e = d.byId(id) as? SdBarEntity ?: return@live d
+                    val off = (e.bar.labelOffset ?: Pt(0.0, SdBarText.DEFAULT_LIFT)) + inc
+                    d.replace(e.copy(bar = e.bar.copy(labelOffset = off)))
+                }
+            }
             Mode.ERASE -> eraseAt(screen)
             Mode.DRAW_FREE -> {
                 val d = st.draft as? SdDraft.Free ?: return
@@ -243,7 +269,10 @@ class SdInteraction(
     fun onUp(screen: Pt) {
         val tool = sd.tool.value
         when (mode) {
-            Mode.PAN -> if (!moved && tool == SdTool.SELECT) sd.select(null)
+            Mode.PAN -> if (!moved && tool == SdTool.SELECT) {
+                if (sd.multiMode.value) pickedId?.let(sd::toggleMulti) else sd.select(null)
+            }
+            Mode.DESC_DRAG -> if (!moved) pickedId?.let { sd.select(it); sd.request(SdRequest.EditDescription(it)) }
             Mode.MOVE -> if (!moved) sd.select(pickedId)
             Mode.TAP -> when (tool) {
                 SdTool.SELECT -> tapLabel?.let(::openLabel)
@@ -288,7 +317,7 @@ class SdInteraction(
     fun onHover(screen: Pt) {
         when (sd.tool.value) {
             SdTool.BAR, SdTool.POLYLINE, SdTool.ARC -> hover(screen)
-            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION -> {
+            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION, SdTool.STIRRUP -> {
                 val d = st.draft as? SdDraft.Two
                 if (d != null) st.draft = d.copy(b = snapped(screen, d.a)) else snapped(screen)
             }
@@ -380,6 +409,7 @@ class SdInteraction(
             SdTool.RECT -> if (a.x != b.x && a.y != b.y) SdRect(id, a, b) else null
             SdTool.CIRCLE -> SdCircle(id, a, a.dist(b))
             SdTool.DIMENSION -> SdDimension(id, a, b, offset = niceOffset())
+            SdTool.STIRRUP -> { sd.createStirrup(a, b); null }
             else -> null
         }
         e?.let { sd.addEntity(it) }

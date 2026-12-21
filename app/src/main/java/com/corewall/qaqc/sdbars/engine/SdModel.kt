@@ -180,7 +180,13 @@ data class SdBar(
     val rotationDeg: Double = 0.0,
     val cuttingOverride: Double? = null,
     val element: String = "",
-    val notes: String = ""
+    val notes: String = "",
+    /** التباعد بالمليمتر (للوصف "13T20 @200")؛ null = مش متحدد. */
+    val spacing: Double? = null,
+    /** وصف السيخ على الرسم؛ null = تلقائي من العدد والقطر والتباعد. */
+    val description: String? = null,
+    /** مكان الوصف بالنسبة لنص أعلى السيخ (مم)؛ null = الافتراضي فوق السيخ. */
+    val labelOffset: Pt? = null
 )
 
 /** طريقة حساب طول القص. */

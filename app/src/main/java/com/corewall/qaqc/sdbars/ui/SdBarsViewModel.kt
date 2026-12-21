@@ -8,6 +8,7 @@ import com.corewall.qaqc.data.db.AppDatabase
 import com.corewall.qaqc.sdbars.data.SdDrawingEntity
 import com.corewall.qaqc.sdbars.data.SdRevisionEntity
 import com.corewall.qaqc.sdbars.engine.*
+import com.corewall.qaqc.sdbars.export.SdBarExporter
 import com.corewall.qaqc.sdbars.export.SdPdfExporter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +35,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 enum class SdTool(val label: String) {
-    SELECT("Select"), BAR("Draw bar"), PEN("Pen"), LINE("Line"), POLYLINE("Polyline"), RECT("Rectangle"),
+    SELECT("Select"), BAR("Draw bar"), STIRRUP("Draw stirrup"), PEN("Pen"), LINE("Line"), POLYLINE("Polyline"), RECT("Rectangle"),
     ARC("Arc"), CIRCLE("Circle"), DIMENSION("Dimension"), TEXT("Text"), ARROW("Arrow"),
     ERASER("Eraser"), PAN("Pan")
 }
@@ -60,6 +61,7 @@ sealed interface SdRequest {
     data class EditLeg(val entityId: String, val kind: SegKind, val index: Int, val value: Double) : SdRequest
     data class EditDimension(val entityId: String, val value: Double) : SdRequest
     data class AddText(val at: Pt) : SdRequest
+    data class EditDescription(val entityId: String) : SdRequest
     data class EditBend(val entityId: String, val index: Int, val value: Double) : SdRequest
     data object Settings : SdRequest
     data object ShapeLibrary : SdRequest
@@ -152,11 +154,126 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
     private var lastEditKey: String? = null
     private var lastEditAt = 0L
 
-    init {
+    // مفيش فتح تلقائي: الشاشة بتبدأ بقايمة المشاريع، واللوحة بتتفتح لما تختارها.
+
+    // ═══════════════════════════════════════ المشاريع (زي الحصر)
+
+    /** مشروع جديد = أول لوحة فيه. المشروع نفسه هو حقل project في لوحاته. */
+    fun createProject(name: String) {
+        val n = name.trim().ifBlank { return }
+        createDrawing(defaultMeta(0).copy(project = n, number = "SD-001"))
+    }
+
+    fun newDrawingIn(project: String) {
+        val count = drawings.value.count { it.project == project }
+        createDrawing(defaultMeta(count).copy(project = project))
+    }
+
+    fun renameProject(old: String, new: String) {
+        val n = new.trim().ifBlank { return }
         viewModelScope.launch {
-            val list = dao.drawings()
-            val first = list.firstOrNull()
-            if (first != null) load(first) else createDrawing(defaultMeta(list.size))
+            saveNow()
+            dao.drawings().filter { it.project == old }.forEach { dao.upsert(it.copy(project = n)) }
+            _meta.value?.let { if (it.project == old) _meta.value = it.copy(project = n) }
+        }
+    }
+
+    fun deleteProject(name: String) {
+        viewModelScope.launch {
+            val ids = dao.drawings().filter { it.project == name }.map { it.id }
+            if (_meta.value?.id in ids) closeNow()
+            ids.forEach { dao.deleteDrawing(it); dao.deleteRevisions(it) }
+        }
+    }
+
+    /** رجوع لقايمة المشاريع — بيحفظ الأول. */
+    fun closeDrawing() { viewModelScope.launch { saveNow(); closeNow() } }
+
+    private fun closeNow() {
+        autosaveJob?.cancel()
+        _meta.value = null
+        _doc.value = SdDocument()
+        history.clear(); syncHistory()
+        _selection.value = null
+        _barEditor.value = null
+        _multi.value = emptySet(); _multiMode.value = false
+        _dirty.value = false
+    }
+
+    // ═══════════════════════════════════════ اختيار متعدد
+
+    private val _multiMode = MutableStateFlow(false)
+    val multiMode: StateFlow<Boolean> = _multiMode.asStateFlow()
+    private val _multi = MutableStateFlow<Set<String>>(emptySet())
+    val multi: StateFlow<Set<String>> = _multi.asStateFlow()
+
+    fun setMultiMode(on: Boolean) {
+        _multiMode.value = on
+        if (on) {
+            _multi.value = setOfNotNull(_selection.value?.takeIf { _doc.value.byId(it) is SdBarEntity })
+            _selection.value = null
+            _barEditor.value = null
+        } else _multi.value = emptySet()
+    }
+
+    fun toggleMulti(id: String) {
+        if (_doc.value.byId(id) !is SdBarEntity) return
+        _multi.value = if (id in _multi.value) _multi.value - id else _multi.value + id
+    }
+
+    fun selectAllBars() { _multi.value = _doc.value.bars.map { it.id }.toSet() }
+
+    // ═══════════════════════════════════════ كانات ووصف
+
+    /** كانة مستطيلة من سحب ركن لركن — خطاطيف 135° بطول BS 8666 الأدنى (10d، 70 مم على الأقل). */
+    fun createStirrup(a: Pt, b: Pt) {
+        val w = kotlin.math.abs(b.x - a.x); val h = kotlin.math.abs(b.y - a.y)
+        if (w < 1 || h < 1) return
+        val d = _barDiameter.value
+        val hook = maxOf(10.0 * d, 70.0)
+        val base = SdShapes.create(BarShape.RECT_STIRRUP, _doc.value.nextMark(), d, 1, Pt(minOf(a.x, b.x), minOf(a.y, b.y)))
+        val bar = base.copy(
+            legs = listOf(Leg(Math.round(w).toDouble()), Leg(Math.round(h).toDouble()), Leg(Math.round(w).toDouble()), Leg(Math.round(h).toDouble())),
+            startHook = Hook(135.0, hook), endHook = Hook(135.0, hook),
+            element = _meta.value?.element ?: ""
+        )
+        val e = SdBarEntity(SdIds.next("b"), bar)
+        edit { it.add(e) }
+        _selection.value = e.id
+        _barEditor.value = e.id
+        _tool.value = SdTool.SELECT
+    }
+
+    fun updateDescription(id: String, quantity: Int, spacing: Double?, custom: String?) {
+        updateBar(id) {
+            it.copy(
+                quantity = quantity.coerceAtLeast(1), spacing = spacing,
+                description = custom?.trim()?.takeIf { s -> s.isNotEmpty() }
+            )
+        }
+    }
+
+    // ═══════════════════════════════════════ تصدير أسياخ مختارة
+
+    fun exportBars(ids: Collection<String>, pdf: Boolean, onDone: (File?) -> Unit) {
+        val m = _meta.value
+        val doc = _doc.value
+        val bars = doc.bars.filter { it.id in ids }.map { it.bar }
+        if (bars.isEmpty()) { _message.value = "Select at least one bar"; onDone(null); return }
+        viewModelScope.launch {
+            val res = withContext(Dispatchers.Default) {
+                runCatching {
+                    val name = safeName(m?.number ?: "SD") + "-" +
+                        (if (bars.size == 1) safeName(bars[0].mark) else "${bars.size}bars") +
+                        if (pdf) ".pdf" else ".png"
+                    val f = File(exportDir(), name)
+                    val title = listOfNotNull(m?.project?.ifBlank { null }, m?.number, m?.element?.ifBlank { null }).joinToString(" · ")
+                    if (pdf) SdBarExporter.exportPdf(bars, doc.standard, title, f)
+                    else SdBarExporter.exportPng(bars, doc.standard, title, f)
+                }
+            }
+            res.onFailure { _message.value = "Export failed: ${it.message ?: it::class.java.simpleName}" }
+            onDone(res.getOrNull())
         }
     }
 
@@ -445,7 +562,7 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
                 autosaveJob?.cancel()
                 _dirty.value = false
                 val next = dao.drawings().firstOrNull()
-                if (next != null) load(next) else createDrawing(defaultMeta(0))
+                closeNow()
             }
         }
     }

@@ -458,4 +458,13 @@ class SdEngineTest {
         assertEquals(1000.0 + 800.0 * kotlin.math.cos(Math.toRadians(135.0)), end.x, 1e-6)
         assertEquals(800.0 * kotlin.math.sin(Math.toRadians(135.0)), end.y, 1e-6)
     }
+
+    @Test fun barDescriptionAutoAndCustom() {
+        val b = SdShapes.create(BarShape.STRAIGHT, "B01", 20, 13, Pt(0.0, 0.0))
+        assertEquals("13T20", SdBarText.auto(b))
+        val s = b.copy(spacing = 200.0)
+        assertEquals("13T20 @200", SdBarText.description(s))
+        assertEquals("LOWER 13T20", SdBarText.description(s.copy(description = "LOWER 13T20")))
+        assertEquals("13T20 @200", SdBarText.description(s.copy(description = "  ")))
+    }
 }
