@@ -58,28 +58,33 @@ fun SdBarEditor(
     ) {
         // ── الرأس: العلامة + طول القص + تم
         Row(
-            Modifier.fillMaxWidth().background(SdColors.toolbar).padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+            Modifier.fillMaxWidth().padding(start = 16.dp, end = 8.dp, top = 10.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Column(Modifier.weight(1f)) {
-                Text(
-                    "${bar.mark}  ·  ${bar.quantity} × T${bar.diameter}  ·  ${bar.shape.label}",
-                    color = Color.White, fontWeight = FontWeight.Bold, fontSize = 14.sp, maxLines = 1
-                )
-                Text(
-                    cut.value?.let { "Cutting length ${SdCutting.fmt(it)} mm" }
-                        ?: ("Enter: " + cut.missing.joinToString(", ")),
-                    color = if (cut.status == CutStatus.INCOMPLETE) Color(0xFFFF8A80) else Color(0xFFB9F6CA),
-                    fontSize = 12.sp, maxLines = 1
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(bar.mark, color = SdColors.accent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("  ${SdBarText.description(bar)}", color = SdColors.text, fontWeight = FontWeight.Bold, fontSize = 15.sp, maxLines = 1)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(statusColor))
+                    Text(
+                        "  " + (cut.value?.let { "Cutting length ${SdCutting.fmt(it)} mm" }
+                            ?: ("Enter: " + cut.missing.joinToString(", "))),
+                        color = if (cut.status == CutStatus.INCOMPLETE) SdColors.error else SdColors.textMuted,
+                        fontSize = 12.sp, maxLines = 1
+                    )
+                }
             }
             IconButton(onClick = { sd.deleteEntities(setOf(id)); sd.openBarEditor(null) }) {
-                Icon(Icons.Filled.Delete, "Delete bar", tint = SdColors.toolbarMuted)
+                Icon(Icons.Filled.Delete, "Delete bar", tint = SdColors.textMuted)
             }
-            FilledTonalButton(onClick = { sd.openBarEditor(null) }, contentPadding = PaddingValues(horizontal = 12.dp)) {
-                Icon(Icons.Filled.Check, null, Modifier.size(18.dp)); Text(" Done")
-            }
+            Button(
+                onClick = { sd.openBarEditor(null) }, contentPadding = PaddingValues(horizontal = 14.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = SdColors.accent)
+            ) { Icon(Icons.Filled.Check, null, Modifier.size(18.dp)); Text(" Done") }
         }
+        HorizontalDivider(color = SdColors.outline)
 
         Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 8.dp)) {
             // ── القطر والعدد
@@ -107,7 +112,6 @@ fun SdBarEditor(
                 }
             } else {
                 SdSectionTitle("Segments — outside dimensions")
-                bar.startHook?.let { h -> HookLine("Start hook", h) { nh -> sd.updateBar(id) { it.copy(startHook = nh) } } }
                 bar.legs.forEachIndexed { i, leg ->
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Badge(SdShapes.legName(i))
@@ -122,7 +126,6 @@ fun SdBarEditor(
                         onAngle = { a -> sd.applyBendEdit(id, i, a) },
                         onFlip = { sd.updateBar(id) { SdShapes.setBend(it, i, -it.bends[i]) } })
                 }
-                bar.endHook?.let { h -> HookLine("End hook", h) { nh -> sd.updateBar(id) { it.copy(endHook = nh) } } }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton(onClick = {
@@ -134,8 +137,15 @@ fun SdBarEditor(
                     if (bar.legs.size > 1) TextButton(onClick = {
                         sd.updateBar(id) { it.copy(shape = BarShape.CUSTOM, legs = it.legs.dropLast(1), bends = it.bends.dropLast(1)) }
                     }) { Text("− Last segment") }
-                    if (bar.startHook == null) TextButton(onClick = { sd.updateBar(id) { it.copy(startHook = Hook(90.0, 0.0)) } }) { Text("+ Start hook") }
-                    if (bar.endHook == null) TextButton(onClick = { sd.updateBar(id) { it.copy(endHook = Hook(90.0, 0.0)) } }) { Text("+ End hook") }
+                }
+
+                SdSectionTitle("Bar ends — hook / crank")
+                EndEditor("Start", bar.startHook, bar.diameter, SdBarGeometry.hookDirection(bar, end = false)) { nh ->
+                    sd.updateBar(id) { it.copy(startHook = nh) }
+                }
+                Spacer(Modifier.height(6.dp))
+                EndEditor("End", bar.endHook, bar.diameter, SdBarGeometry.hookDirection(bar, end = true)) { nh ->
+                    sd.updateBar(id) { it.copy(endHook = nh) }
                 }
             }
 
@@ -157,9 +167,9 @@ fun SdBarEditor(
 @Composable
 private fun Badge(text: String) {
     Box(
-        Modifier.size(32.dp).clip(CircleShape).background(SdColors.toolbar),
+        Modifier.size(32.dp).clip(CircleShape).background(SdColors.accentSoft),
         contentAlignment = Alignment.Center
-    ) { Text(text, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
+    ) { Text(text, color = SdColors.accent, fontWeight = FontWeight.Bold, fontSize = 13.sp) }
 }
 
 /** زاوية الثنية + اتجاهها (يمين/شمال) — بين ضلعين. */
@@ -183,19 +193,58 @@ private fun BendLine(i: Int, angle: Double, onAngle: (Double) -> Unit, onFlip: (
         ) {
             Text(
                 if (angle >= 0) "↺ Left" else "↻ Right",
-                color = SdColors.angle, fontWeight = FontWeight.SemiBold, fontSize = 13.sp
+                color = SdColors.accent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp
             )
         }
     }
 }
 
+/**
+ * طرف السيخ: من غير / جنش / تكسيح، وزرار يقلبه فوق ↔ تحت.
+ * [direction] الاتجاه الحالي في الرسم ("Up"/"Down"/…) عشان الزرار يقول الحقيقة.
+ */
 @Composable
-private fun HookLine(label: String, h: Hook, onChange: (Hook?) -> Unit) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Badge("H")
-        SdNumberField("$label length", h.length, { v -> v?.let { onChange(h.copy(length = it)) } }, Modifier.weight(1f))
-        SdNumberField("Angle", h.angleDeg, { v -> v?.let { a -> if (a > 0 && a <= 180) onChange(h.copy(angleDeg = a)) } },
-            Modifier.weight(0.7f), suffix = "°")
-        TextButton(onClick = { onChange(null) }) { Text("✕", color = SdColors.textMuted, fontFamily = FontFamily.Default) }
+private fun EndEditor(label: String, h: Hook?, diameter: Int, direction: String?, onChange: (Hook?) -> Unit) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(SdColors.page).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text(label, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = SdColors.text, modifier = Modifier.width(44.dp))
+            SdChip("None", h == null, { onChange(null) })
+            SdChip("Hook", h?.type == HookType.HOOK, { if (h?.type != HookType.HOOK) onChange(Hook.defaultHook(diameter)) })
+            SdChip("Crank", h?.type == HookType.CRANK, { if (h?.type != HookType.CRANK) onChange(Hook.defaultCrank(diameter)) })
+        }
+        if (h != null) {
+            if (h.type == HookType.HOOK) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    listOf(90.0, 135.0, 180.0).forEach { a ->
+                        SdChip("${a.toInt()}°", kotlin.math.abs(h.angleDeg) == a,
+                            { onChange(h.copy(angleDeg = if (h.angleDeg < 0) -a else a)) })
+                    }
+                    SdNumberField("Length", h.length, { v -> v?.let { if (it > 0) onChange(h.copy(length = it)) } }, Modifier.weight(1f))
+                }
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SdNumberField("Offset", h.offset, { v -> v?.let { if (it > 0) onChange(h.copy(offset = it)) } }, Modifier.weight(1f))
+                    SdNumberField("Angle", kotlin.math.abs(h.angleDeg),
+                        { v -> v?.let { a -> if (a > 0 && a < 90) onChange(h.copy(angleDeg = if (h.angleDeg < 0) -a else a)) } },
+                        Modifier.weight(0.8f), suffix = "°")
+                    SdNumberField("Length", h.length, { v -> v?.let { if (it > 0) onChange(h.copy(length = it)) } }, Modifier.weight(1f))
+                }
+            }
+            // قلب الطرف للناحية التانية (فوق ↔ تحت).
+            Row(
+                Modifier.fillMaxWidth().heightIn(min = 44.dp).clip(RoundedCornerShape(10.dp))
+                    .border(1.dp, SdColors.accent, RoundedCornerShape(10.dp))
+                    .clickable { onChange(h.flipped()) }.padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Text("⇅  Flip ${if (h.type == HookType.CRANK) "crank" else "hook"}", color = SdColors.accent,
+                    fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                if (direction != null) Text("   (now $direction)", color = SdColors.textMuted, fontSize = 12.sp)
+            }
+        }
     }
 }

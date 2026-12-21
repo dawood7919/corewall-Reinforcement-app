@@ -69,12 +69,20 @@ object SdBarExporter {
     }
 
     /** حدود الأسياخ ووصفها، بهامش للأرقام. */
+    /** مسافة الوصف الافتراضية تحت السيخ في التصدير: 8% من حجم الأسياخ. */
+    fun lift(bars: List<SdBar>): Double {
+        val b = bars.map { SdBarGeometry.path(it).bounds }.reduceOrNull { x, y -> x.union(y) } ?: return 150.0
+        return max(max(b.width, b.height) * 0.08, 120.0)
+    }
+
     fun worldBounds(bars: List<SdBar>): Bounds {
         var b: Bounds? = null
+        val lift = lift(bars)
         for (bar in bars) {
             val pb = SdBarGeometry.path(bar).bounds
-            val a = SdBarText.anchor(bar)
-            val withLabel = pb.union(Bounds(a.x, a.y, a.x, a.y))
+            val a = SdBarText.anchor(bar, lift)
+            // الوصف بيتعلّق تحت النقطة: نسيب مكان لسطر النص.
+            val withLabel = pb.union(Bounds(a.x, a.y - lift * 0.6, a.x, a.y))
             b = b?.union(withLabel) ?: withLabel
         }
         val r = b ?: Bounds(0.0, 0.0, 1000.0, 1000.0)
@@ -103,10 +111,11 @@ object SdBarExporter {
         val oy = area.y + (area.h - world.height * k) / 2
         fun px(p: Pt) = Pt(ox + (p.x - world.minX) * k, oy + (world.maxY - p.y) * k)
 
-        for (bar in bars) drawBar(c, bar, std, ::px, k, u)
+        val labelLift = lift(bars)
+        for (bar in bars) drawBar(c, bar, std, ::px, k, u, labelLift)
     }
 
-    private fun drawBar(c: Canvas, bar: SdBar, std: SdStandard, px: (Pt) -> Pt, k: Double, u: Double) {
+    private fun drawBar(c: Canvas, bar: SdBar, std: SdStandard, px: (Pt) -> Pt, k: Double, u: Double, labelLift: Double) {
         val path = SdBarGeometry.path(bar)
         val d = bar.diameter.toDouble()
         val r = bar.bendRadius ?: std.radiusFor(bar.diameter)
@@ -148,27 +157,28 @@ object SdBarExporter {
             c.drawText("${SdCutting.fmt(abs(bm.angle))}°", at.x.toFloat(), (at.y + 3.5 * u).toFloat(), aP)
         }
 
-        // ── الوصف بخط إشارة: "B01  13T20 @200"
-        val anchorW = SdBarText.anchor(bar)
+        // ── الوصف تحت السيخ: "B01  13T20 @200" — وخط إشارة لو اتسحب بعيد.
+        val anchorW = SdBarText.anchor(bar, labelLift)
         val a = px(anchorW)
-        val target = px(SdBarText.leaderTarget(bar, anchorW))
         val label = SdBarText.description(bar)
         val dP = text(13 * u, DESC, bold = true)
         val mP = text(10 * u, MUTED, bold = true)
         val lw = dP.measureText(label)
         val mw = mP.measureText(bar.mark + "  ")
         val left = a.x - (lw + mw) / 2
-        val base = a.y
+        val base = a.y + 13 * u
         c.drawText(bar.mark + "  ", left.toFloat(), base.toFloat(), mP)
         c.drawText(label, (left + mw).toFloat(), base.toFloat(), dP)
         val lineP = paint(DESC, 1.1 * u)
         val ul = base + 3 * u
         c.drawLine(left.toFloat(), ul.toFloat(), (left + mw + lw).toFloat(), ul.toFloat(), lineP)
-        // الخط من طرف السطر الأقرب للسيخ.
-        val from = Pt(if (target.x < a.x) left else left + mw + lw, ul)
-        if (from.dist(target) > 6 * u) {
-            c.drawLine(from.x.toFloat(), from.y.toFloat(), target.x.toFloat(), target.y.toFloat(), lineP)
-            c.drawCircle(target.x.toFloat(), target.y.toFloat(), (2.2 * u).toFloat(), fill(DESC))
+        if (bar.labelOffset != null) {
+            val from = Pt(a.x, a.y - 2 * u)
+            val target = px(SdBarText.leaderTarget(bar, anchorW))
+            if (from.dist(target) > 45 * u) {
+                c.drawLine(from.x.toFloat(), from.y.toFloat(), target.x.toFloat(), target.y.toFloat(), lineP)
+                c.drawCircle(target.x.toFloat(), target.y.toFloat(), (2.2 * u).toFloat(), fill(DESC))
+            }
         }
     }
 

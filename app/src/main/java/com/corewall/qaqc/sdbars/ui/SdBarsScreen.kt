@@ -63,9 +63,11 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     val sd: SdBarsViewModel = viewModel()
     val meta by sd.meta.collectAsStateWithLifecycle()
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Box(modifier.fillMaxSize()) {
-            if (meta == null) SdProjectsHome(sd, onClose)
-            else Workspace(sd)
+        MaterialTheme(colorScheme = SdColorScheme, typography = MaterialTheme.typography, shapes = MaterialTheme.shapes) {
+            Surface(modifier.fillMaxSize(), color = SdColors.page, contentColor = SdColors.text) {
+                if (meta == null) SdProjectsHome(sd, onClose)
+                else Workspace(sd)
+            }
         }
     }
 }
@@ -151,8 +153,8 @@ private fun Workspace(sd: SdBarsViewModel) {
             val bar = (doc.byId(r.entityId) as? SdBarEntity)?.bar
             val name = when (r.kind) {
                 SegKind.LEG -> "Dimension ${SdShapes.legName(r.index)}"
-                SegKind.START_HOOK -> "Start hook length"
-                SegKind.END_HOOK -> "End hook length"
+                SegKind.START_HOOK -> if (r.index == 1) "Start crank offset" else "Start end length"
+                SegKind.END_HOOK -> if (r.index == 1) "End crank offset" else "End length"
                 SegKind.DIAMETER -> "Outer diameter"
             }
             SdValueDialog("$name — ${bar?.mark ?: ""}", r.value, onDismiss = { sd.request(null) }) { v ->
@@ -204,10 +206,11 @@ private fun Workspace(sd: SdBarsViewModel) {
         }
         "revisions" -> SdRevisionsDialog(sd) { dialog = null }
         "export" -> SdExportDialog(sd) { dialog = null }
-        "rebar" -> SdRebarPicker(sd.barDiameter.value, onDismiss = { dialog = null },
-            onLibrary = { dialog = null; sd.request(SdRequest.ShapeLibrary) }) { stirrup, d ->
+        "rebar" -> SdRebarPicker(sd.barDiameter.value, sd.startEnd.value, sd.finishEnd.value, onDismiss = { dialog = null },
+            onLibrary = { dialog = null; sd.request(SdRequest.ShapeLibrary) }) { stirrup, d, startEnd, finishEnd ->
             dialog = null
             sd.setBarDiameter(d)
+            sd.setEnds(startEnd, finishEnd)
             sd.setTool(if (stirrup) SdTool.STIRRUP else SdTool.BAR)
         }
         "tools" -> SdToolsSheet(sd) { dialog = null }
@@ -421,13 +424,13 @@ private fun ActiveCommand(sd: SdBarsViewModel, st: SdCanvasState, tool: SdTool, 
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(text, color = Color.White, fontSize = 12.sp, modifier = Modifier.weight(1f, fill = false))
-            TextButton(onClick = { st.cancelDraft(); sd.setTool(SdTool.SELECT) }) { Text("Done", color = Color(0xFF93C5FD)) }
+            TextButton(onClick = { st.cancelDraft(); sd.setTool(SdTool.SELECT) }) { Text("Done", color = Color.White, fontWeight = FontWeight.Bold) }
         }
         val poly = d as? SdDraft.Poly
         if (poly != null) Row {
             TextButton(enabled = poly.points.size >= 2, onClick = { interaction.finishPoly(false) }) { Text("Finish", color = Color.White) }
             TextButton(enabled = poly.points.size >= 3, onClick = { interaction.finishPoly(true) }) { Text("Close shape", color = Color.White) }
-            TextButton(onClick = { st.cancelDraft() }) { Text("Restart", color = Color(0xFFFFB74D)) }
+            TextButton(onClick = { st.cancelDraft() }) { Text("Restart", color = SdColors.toolbarMuted) }
         }
     }
 }
@@ -497,7 +500,7 @@ private fun MultiBar(count: Int, onAll: () -> Unit, onPdf: () -> Unit, onDone: (
             onClick = onPdf, enabled = count > 0,
             colors = ButtonDefaults.buttonColors(containerColor = SdColors.accent)
         ) { Icon(Icons.Filled.Share, null, Modifier.size(16.dp)); Text(" Export") }
-        TextButton(onClick = onDone) { Text("Done", color = Color(0xFF93C5FD)) }
+        TextButton(onClick = onDone) { Text("Done", color = Color.White, fontWeight = FontWeight.Bold) }
     }
 }
 
@@ -602,12 +605,16 @@ private fun DrawingCard(
 @Composable
 fun SdRebarPicker(
     initialDiameter: Int,
+    initialStart: HookType?,
+    initialFinish: HookType?,
     onDismiss: () -> Unit,
     onLibrary: () -> Unit,
-    onStart: (stirrup: Boolean, diameter: Int) -> Unit
+    onStart: (stirrup: Boolean, diameter: Int, startEnd: HookType?, finishEnd: HookType?) -> Unit
 ) {
     var stirrup by remember { mutableStateOf<Boolean?>(null) }
     var dia by remember { mutableStateOf(initialDiameter) }
+    var startEnd by remember { mutableStateOf(initialStart) }
+    var finishEnd by remember { mutableStateOf(initialFinish) }
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color.White,
@@ -635,12 +642,22 @@ fun SdRebarPicker(
                             }
                         }
                     }
+                    if (stirrup == false) {
+                        Spacer(Modifier.height(14.dp))
+                        Text("Bar ends", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = SdColors.textMuted)
+                        Spacer(Modifier.height(6.dp))
+                        EndChoice("Start", startEnd) { startEnd = it }
+                        Spacer(Modifier.height(6.dp))
+                        EndChoice("End", finishEnd) { finishEnd = it }
+                        Text("You can flip hooks up / down and change their sizes after drawing.",
+                            fontSize = 11.sp, color = SdColors.textMuted, modifier = Modifier.padding(top = 6.dp))
+                    }
                 }
             }
         },
         confirmButton = {
             val s = stirrup
-            if (s != null) Button(onClick = { onStart(s, dia) }, colors = ButtonDefaults.buttonColors(containerColor = SdColors.accent)) {
+            if (s != null) Button(onClick = { onStart(s, dia, startEnd, finishEnd) }, colors = ButtonDefaults.buttonColors(containerColor = SdColors.accent)) {
                 Text("Start drawing")
             }
         },
@@ -650,6 +667,16 @@ fun SdRebarPicker(
             }
         }
     )
+}
+
+@Composable
+private fun EndChoice(label: String, value: HookType?, onPick: (HookType?) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(label, fontSize = 13.sp, color = SdColors.text, modifier = Modifier.width(44.dp))
+        SdChip("Straight", value == null, { onPick(null) })
+        SdChip("Hook", value == HookType.HOOK, { onPick(HookType.HOOK) })
+        SdChip("Crank", value == HookType.CRANK, { onPick(HookType.CRANK) })
+    }
 }
 
 @Composable

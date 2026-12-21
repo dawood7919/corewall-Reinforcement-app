@@ -149,9 +149,43 @@ data class Leg(
         if (isArc) arcRadius!! * Math.toRadians(kotlin.math.abs(arcSweepDeg!!)) else length
 }
 
-/** خطّاف في طرف السيخ: زاوية الثني وطول الامتداد المستقيم بعده. */
+/** نوع طرف السيخ: جنش (ثنية وامتداد) أو تكسيح (ميل بإزاحة وبعدين يكمّل موازي). */
 @Serializable
-data class Hook(val angleDeg: Double, val length: Double)
+enum class HookType { HOOK, CRANK }
+
+/**
+ * طرف السيخ.
+ * - [HookType.HOOK] جنش: ثنية بزاوية [angleDeg] وبعدها امتداد مستقيم [length].
+ * - [HookType.CRANK] تكسيح: ميل بزاوية [angleDeg] لحد إزاحة عمودية [offset]،
+ *   وبعدين السيخ يرجع موازي لاتجاهه ويكمّل [length].
+ * إشارة [angleDeg] بتحدد الناحية (فوق/تحت): السالب = الناحية التانية.
+ */
+@Serializable
+data class Hook(
+    val angleDeg: Double,
+    val length: Double,
+    val type: HookType = HookType.HOOK,
+    val offset: Double = 0.0
+) {
+    /** طول الجزء المايل في التكسيح. */
+    fun inclineLength(): Double {
+        val s = kotlin.math.sin(Math.toRadians(kotlin.math.abs(angleDeg)))
+        return if (s < 1e-9) 0.0 else offset / s
+    }
+
+    /** الطول المفرود لطرف السيخ (من غير خصومات الثني). */
+    fun developed(): Double = if (type == HookType.CRANK) inclineLength() + length else length
+
+    /** نفس الطرف للناحية التانية (فوق ↔ تحت). */
+    fun flipped(): Hook = copy(angleDeg = -angleDeg)
+
+    companion object {
+        /** جنش افتراضي: 90° وامتداد 12d — بيتعدّل من المحرّر. */
+        fun defaultHook(d: Int) = Hook(90.0, 12.0 * d)
+        /** تكسيح افتراضي: ميل 45° وإزاحة 10d (100 مم على الأقل) وامتداد 20d. */
+        fun defaultCrank(d: Int) = Hook(45.0, 20.0 * d, HookType.CRANK, maxOf(10.0 * d, 100.0))
+    }
+}
 
 /**
  * بيانات سيخ واحد (علامة واحدة بعددها).
@@ -185,7 +219,7 @@ data class SdBar(
     val spacing: Double? = null,
     /** وصف السيخ على الرسم؛ null = تلقائي من العدد والقطر والتباعد. */
     val description: String? = null,
-    /** مكان الوصف بالنسبة لنص أعلى السيخ (مم)؛ null = الافتراضي فوق السيخ. */
+    /** مكان الوصف (نص أعلاه) بالنسبة لنص أسفل السيخ (مم)؛ null = الافتراضي تحت السيخ. */
     val labelOffset: Pt? = null
 )
 

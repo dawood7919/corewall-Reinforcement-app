@@ -111,8 +111,14 @@ object SdCutting {
             }
             fun hookCheck(h: Hook?, name: String) {
                 if (h == null) return
-                if (h.length <= 0) missing += "$name hook length"
-                if (abs(h.angleDeg) <= 0 || abs(h.angleDeg) > 180) missing += "$name hook angle (0–180°)"
+                if (h.type == HookType.CRANK) {
+                    if (h.length <= 0) missing += "$name crank length"
+                    if (h.offset <= 0) missing += "$name crank offset"
+                    if (abs(h.angleDeg) <= 0 || abs(h.angleDeg) >= 90) missing += "$name crank angle (0–90°)"
+                } else {
+                    if (h.length <= 0) missing += "$name hook length"
+                    if (abs(h.angleDeg) <= 0 || abs(h.angleDeg) > 180) missing += "$name hook angle (0–180°)"
+                }
             }
             hookCheck(bar.startHook, "Start")
             hookCheck(bar.endHook, "End")
@@ -129,8 +135,16 @@ object SdCutting {
                     )
                     sum += v
                 }
-                bar.startHook?.let { steps += CutStep("Start hook ${fmt(abs(it.angleDeg))}°", it.length); sum += it.length }
-                bar.endHook?.let { steps += CutStep("End hook ${fmt(abs(it.angleDeg))}°", it.length); sum += it.length }
+                fun endStep(h: Hook?, name: String) {
+                    if (h == null) return
+                    if (h.type == HookType.CRANK) {
+                        steps += CutStep("$name crank ${fmt(abs(h.angleDeg))}°, offset ${fmt(h.offset)}: incline", h.inclineLength())
+                        steps += CutStep("$name crank straight", h.length)
+                    } else steps += CutStep("$name hook ${fmt(abs(h.angleDeg))}°", h.length)
+                    sum += h.developed()
+                }
+                endStep(bar.startHook, "Start")
+                endStep(bar.endHook, "End")
                 steps += CutStep("Σ dimensions", sum)
 
                 if (std.method == CuttingMethod.SIMPLE_SUM) {
@@ -140,8 +154,9 @@ object SdCutting {
                     val angles = buildList {
                         // القوس نفسه محسوب على خط المنتصف، فالخصم للثنيات الحادة بس.
                         addAll(bar.bends)
-                        bar.startHook?.let { add(it.angleDeg) }
-                        bar.endHook?.let { add(it.angleDeg) }
+                        // التكسيح فيه ثنيتين بنفس الزاوية (رايح وراجع).
+                        bar.startHook?.let { add(it.angleDeg); if (it.type == HookType.CRANK) add(it.angleDeg) }
+                        bar.endHook?.let { add(it.angleDeg); if (it.type == HookType.CRANK) add(it.angleDeg) }
                     }
                     var total = 0.0
                     angles.groupBy { Math.round(abs(it) * 10) / 10.0 }.forEach { (a, list) ->

@@ -100,7 +100,7 @@ fun SdShapeLibraryDialog(onDismiss: () -> Unit, onAdd: (BarShape, Int, Int) -> U
                                     if (sel) SdColors.toolActive else SdColors.panelLine,
                                     RoundedCornerShape(8.dp)
                                 )
-                                .background(if (sel) Color(0xFFE3EEFC) else Color.White, RoundedCornerShape(8.dp))
+                                .background(if (sel) SdColors.accentSoft else Color.White, RoundedCornerShape(8.dp))
                                 .clickable { shape = s }
                                 .padding(6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
@@ -218,7 +218,7 @@ fun SdDrawingsDialog(sd: SdBarsViewModel, onDismiss: () -> Unit, onNew: () -> Un
                     Row(
                         Modifier
                             .fillMaxWidth()
-                            .background(if (isCur) Color(0xFFE3EEFC) else Color.Transparent)
+                            .background(if (isCur) SdColors.accentSoft else Color.Transparent)
                             .clickable { sd.openDrawing(d.id); onDismiss() }
                             .padding(vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically

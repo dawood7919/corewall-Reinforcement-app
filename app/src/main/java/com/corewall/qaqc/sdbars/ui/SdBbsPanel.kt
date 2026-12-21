@@ -188,8 +188,8 @@ private fun ColumnScope.BbsTable(sd: SdBarsViewModel, onShow: (String) -> Unit, 
 private fun BbsRowView(r: BbsRow, selected: Boolean, onClick: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     val bg = when {
         selected -> SdColors.rowSelected
-        r.status == CutStatus.INCOMPLETE -> Color(0xFFFFEBEE)
-        r.no % 2 == 0 -> Color(0xFFF7F9FC)
+        r.status == CutStatus.INCOMPLETE -> Color(0xFFFEF2F2)
+        r.no % 2 == 0 -> Color(0xFFF8FAFC)
         else -> Color.White
     }
     Row(

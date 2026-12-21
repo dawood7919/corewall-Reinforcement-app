@@ -391,31 +391,35 @@ private fun DrawScope.drawBar(
     drawRebar(path.points, bar, std, vp, dp, sel)
     val sb = Bounds.of(pts.map { Pt(it.x.toDouble(), it.y.toDouble()) })
 
-    // الوصف ("B01  13T20 @200") بخط إشارة — بيتسحب لمكانه.
+    // الوصف ("B01  13T20 @200") تحت السيخ — بيتسحب لأي مكان وبيفضل تابع للسيخ.
     run {
-        val anchorW = SdBarText.anchor(bar)
+        val anchorW = SdBarText.anchor(bar, SdBarText.liftFor(vp.scale, dp))
         val a = vp.toScreen(anchorW).o()
-        val target = vp.toScreen(SdBarText.leaderTarget(bar, anchorW)).o()
+        val ink = if (sel) SdColors.selected else SdColors.text
         val markL = m.measure(bar.mark + "  ", TextStyle(color = SdColors.textMuted, fontSize = 12.sp, fontWeight = FontWeight.Bold))
-        val descL = m.measure(SdBarText.description(bar), TextStyle(color = if (sel) SdColors.selected else SdColors.text, fontSize = 15.sp, fontWeight = FontWeight.Bold))
+        val descL = m.measure(SdBarText.description(bar), TextStyle(color = ink, fontSize = 15.sp, fontWeight = FontWeight.Bold))
         val tw = markL.size.width + descL.size.width
         val left = a.x - tw / 2f
-        val baseY = a.y
-        val top = baseY - descL.size.height
-        drawRect(Color.White.copy(alpha = 0.85f), Offset(left - 4 * dp, top - 2 * dp), Size(tw + 8 * dp, descL.size.height + 6 * dp))
+        val top = a.y
+        val baseY = top + descL.size.height
+        drawRoundRect(Color.White.copy(alpha = 0.9f), Offset(left - 6 * dp, top - 3 * dp), Size(tw + 12 * dp, descL.size.height + 8 * dp),
+            androidx.compose.ui.geometry.CornerRadius(4 * dp))
         drawText(markL, topLeft = Offset(left, baseY - markL.size.height - 1 * dp))
         drawText(descL, topLeft = Offset(left + markL.size.width, top))
-        val lineC = if (sel) SdColors.selected else SdColors.text
         val ul = baseY + 2 * dp
-        drawLine(lineC, Offset(left, ul), Offset(left + tw, ul), 1.4f * dp)
-        val from = Offset(if (target.x < a.x) left else left + tw, ul)
-        if ((from - target).getDistance() > 6 * dp) {
-            drawLine(lineC, from, target, 1.2f * dp)
-            drawCircle(lineC, 3 * dp, target)
+        drawLine(ink, Offset(left, ul), Offset(left + tw, ul), 1.4f * dp)
+        // خط إشارة بس لو الوصف اتسحب بعيد عن السيخ.
+        if (bar.labelOffset != null) {
+            val from = Offset(a.x, top - 3 * dp)
+            val target = vp.toScreen(SdBarText.leaderTarget(bar, vp.toWorld(Pt(from.x.toDouble(), from.y.toDouble())))).o()
+            if ((from - target).getDistance() > 70 * dp) {
+                drawLine(ink.copy(alpha = 0.7f), from, target, 1.1f * dp)
+                drawCircle(ink.copy(alpha = 0.7f), 3 * dp, target)
+            }
         }
         labels.extraHits += LabelHit(
             e.id, null, 0, 0.0,
-            LabelBox(a.x.toDouble(), (top + descL.size.height / 2f).toDouble(), tw + 12.0 * dp, descL.size.height + 12.0 * dp),
+            LabelBox(a.x.toDouble(), (top + descL.size.height / 2f).toDouble(), tw + 16.0 * dp, descL.size.height + 16.0 * dp),
             desc = true
         )
     }

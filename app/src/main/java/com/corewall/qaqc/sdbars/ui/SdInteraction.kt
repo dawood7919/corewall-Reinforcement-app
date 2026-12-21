@@ -244,7 +244,7 @@ class SdInteraction(
                 moveApplied = total
                 sd.live { d ->
                     val e = d.byId(id) as? SdBarEntity ?: return@live d
-                    val off = (e.bar.labelOffset ?: Pt(0.0, SdBarText.DEFAULT_LIFT)) + inc
+                    val off = (e.bar.labelOffset ?: SdBarText.defaultOffset(SdBarText.liftFor(st.vp.scale, dp))) + inc
                     d.replace(e.copy(bar = e.bar.copy(labelOffset = off)))
                 }
             }

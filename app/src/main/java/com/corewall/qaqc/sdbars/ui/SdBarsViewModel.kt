@@ -295,10 +295,26 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
      * سيخ من النقط المرسومة بأداة "رسم سيخ". المقفول (كانة) بيرجع لأول نقطة.
      * بعد الإنشاء محرّر الأبعاد بيتفتح عشان المهندس يكتب الأرقام الحقيقية.
      */
+    /** شكل طرفي السيخ اللي هيترسم: null = من غير، جنش أو تكسيح. */
+    private val _startEnd = MutableStateFlow<HookType?>(null)
+    val startEnd: StateFlow<HookType?> = _startEnd.asStateFlow()
+    private val _finishEnd = MutableStateFlow<HookType?>(HookType.HOOK)
+    val finishEnd: StateFlow<HookType?> = _finishEnd.asStateFlow()
+    fun setEnds(start: HookType?, finish: HookType?) { _startEnd.value = start; _finishEnd.value = finish }
+
     fun createBarFromPoints(points: List<Pt>, closed: Boolean) {
         val pts = if (closed && points.size >= 3) points + points.first() else points
         val d = _doc.value
-        val bar = SdShapes.fromPolyline(pts, d.nextMark(), _barDiameter.value, 1) ?: return
+        val dia = _barDiameter.value
+        var bar = SdShapes.fromPolyline(pts, d.nextMark(), dia, 1) ?: return
+        if (!closed) {
+            fun end(t: HookType?) = when (t) {
+                null -> null
+                HookType.HOOK -> Hook.defaultHook(dia)
+                HookType.CRANK -> Hook.defaultCrank(dia)
+            }
+            bar = bar.copy(startHook = end(_startEnd.value), endHook = end(_finishEnd.value))
+        }
         val e = SdBarEntity(SdIds.next("b"), bar.copy(element = _meta.value?.element ?: ""))
         edit { it.add(e) }
         _selection.value = e.id
@@ -456,8 +472,8 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
         updateBar(req.entityId) { b ->
             when (req.kind) {
                 SegKind.LEG -> SdShapes.setLeg(b, req.index, value)
-                SegKind.START_HOOK -> b.copy(startHook = b.startHook?.copy(length = value))
-                SegKind.END_HOOK -> b.copy(endHook = b.endHook?.copy(length = value))
+                SegKind.START_HOOK -> b.copy(startHook = b.startHook?.let { if (req.index == 1) it.copy(offset = value) else it.copy(length = value) })
+                SegKind.END_HOOK -> b.copy(endHook = b.endHook?.let { if (req.index == 1) it.copy(offset = value) else it.copy(length = value) })
                 SegKind.DIAMETER -> b.copy(circleDiameter = value)
             }
         }

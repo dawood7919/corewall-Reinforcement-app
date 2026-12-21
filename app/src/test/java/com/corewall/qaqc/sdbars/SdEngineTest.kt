@@ -467,4 +467,43 @@ class SdEngineTest {
         assertEquals("LOWER 13T20", SdBarText.description(s.copy(description = "LOWER 13T20")))
         assertEquals("13T20 @200", SdBarText.description(s.copy(description = "  ")))
     }
+
+    @Test fun crankEndGeometryAndFlip() {
+        val b = SdShapes.create(BarShape.STRAIGHT, "B01", 12, 1, Pt(0.0, 0.0))
+        val c = b.copy(legs = listOf(Leg(1000.0)), endHook = Hook(45.0, 300.0, HookType.CRANK, 200.0))
+        val pts = SdBarGeometry.path(c).points
+        // ميل لحد إزاحة 200 فوق، وبعدين موازي 300.
+        assertEquals(200.0, pts.last().y, 1e-6)
+        assertEquals(1000.0 + 200.0 + 300.0, pts.last().x, 1e-6)
+        assertEquals("Up", SdBarGeometry.hookDirection(c, end = true))
+        val f = c.copy(endHook = c.endHook!!.flipped())
+        assertEquals(-200.0, SdBarGeometry.path(f).points.last().y, 1e-6)
+        assertEquals("Down", SdBarGeometry.hookDirection(f, end = true))
+        // التكسيح: الطول المفرود = الأضلاع + الميل + الامتداد − ثنيتين.
+        val std = SdStandard()
+        val cut = SdCutting.compute(c, std)
+        assertEquals(CutStatus.OK, cut.status)
+        val r = std.radiusFor(12)
+        val expect = 1000.0 + 200.0 / kotlin.math.sin(Math.toRadians(45.0)) + 300.0 - 2 * SdCutting.deduction(45.0, r, 12.0)!!
+        assertEquals(expect, cut.calculated!!, 1e-6)
+    }
+
+    @Test fun hookFlipChangesSide() {
+        val b = SdShapes.create(BarShape.STRAIGHT, "B01", 16, 1, Pt(0.0, 0.0))
+            .copy(legs = listOf(Leg(2000.0)), endHook = Hook.defaultHook(16))
+        assertEquals("Up", SdBarGeometry.hookDirection(b, end = true))
+        assertEquals("Down", SdBarGeometry.hookDirection(b.copy(endHook = b.endHook!!.flipped()), end = true))
+        assertEquals(192.0, b.endHook!!.length, 1e-9)
+    }
+
+    @Test fun descriptionSitsUnderTheBarAndFollowsIt() {
+        val b = SdShapes.create(BarShape.STRAIGHT, "B01", 16, 1, Pt(0.0, 0.0)).copy(legs = listOf(Leg(2000.0)))
+        val a = SdBarText.anchor(b, 150.0)
+        assertEquals(1000.0, a.x, 1e-6)
+        assertEquals(-150.0, a.y, 1e-6)
+        val moved = b.copy(origin = Pt(500.0, 500.0), labelOffset = Pt(100.0, -300.0))
+        val a2 = SdBarText.anchor(moved, 150.0)
+        assertEquals(1600.0, a2.x, 1e-6)
+        assertEquals(200.0, a2.y, 1e-6)
+    }
 }

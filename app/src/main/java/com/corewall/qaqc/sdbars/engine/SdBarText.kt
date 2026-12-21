@@ -11,14 +11,24 @@ object SdBarText {
 
     fun description(bar: SdBar): String = bar.description?.takeIf { it.isNotBlank() } ?: auto(bar)
 
-    /** المسافة الافتراضية فوق السيخ. */
-    const val DEFAULT_LIFT = 250.0
+    /**
+     * المسافة الافتراضية تحت السيخ على الشاشة (~60dp) بالمليمتر — بعد أرقام
+     * الأبعاد اللي تحت السيخ عشان مايتداخلوش. [scale] بكسل لكل مم.
+     */
+    fun liftFor(scale: Double, dp: Float): Double = 60.0 * dp / scale.coerceAtLeast(1e-9)
 
-    /** نقطة الوصف بالعالم: نص أعلى حدود السيخ + الإزاحة. */
-    fun anchor(bar: SdBar): Pt {
+    /** الإزاحة الافتراضية: الوصف تحت السيخ بمسافة [lift] (مم بالعالم). */
+    fun defaultOffset(lift: Double): Pt = Pt(0.0, -lift)
+
+    /**
+     * نص أعلى الوصف بالعالم: نص أسفل حدود السيخ + الإزاحة. الوصف تابع للسيخ:
+     * لما السيخ يتحرك الوصف يتحرك معاه، والإزاحة بتتغيّر بس لما تسحبه.
+     * [lift] المسافة الافتراضية لو الوصف لسه ماتحركش.
+     */
+    fun anchor(bar: SdBar, lift: Double): Pt {
         val b = SdBarGeometry.path(bar).bounds
-        val top = Pt((b.minX + b.maxX) / 2, b.maxY)
-        return top + (bar.labelOffset ?: Pt(0.0, DEFAULT_LIFT))
+        val bottom = Pt((b.minX + b.maxX) / 2, b.minY)
+        return bottom + (bar.labelOffset ?: defaultOffset(lift))
     }
 
     /** أقرب نقطة على السيخ للوصف — لخط الإشارة (leader). */

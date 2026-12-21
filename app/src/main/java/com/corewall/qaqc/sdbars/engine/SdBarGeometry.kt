@@ -128,18 +128,40 @@ object SdBarGeometry {
         val side = hookSide(bar)
         bar.endHook?.let { h ->
             val sgn = if (h.angleDeg < 0) -side else side
-            val hd = heading + sgn * abs(h.angleDeg)
-            val end = pos + dirOf(hd) * h.length
-            pts += end
-            segs += BarSeg(SegKind.END_HOOK, 0, pos, end, pos.mid(end), h.length)
+            val a = abs(h.angleDeg)
+            if (h.type == HookType.CRANK) {
+                val incDir = dirOf(heading + sgn * a)
+                val p1 = pos + incDir * h.inclineLength()
+                val p2 = p1 + dirOf(heading) * h.length
+                pts += p1; pts += p2
+                // بعد الإزاحة: عمودي من خط السيخ لحد بداية الجزء الموازي.
+                val foot = pos + dirOf(heading) * (h.inclineLength() * kotlin.math.cos(Math.toRadians(a)))
+                segs += BarSeg(SegKind.END_HOOK, 1, foot, p1, foot.mid(p1), h.offset)
+                segs += BarSeg(SegKind.END_HOOK, 0, p1, p2, p1.mid(p2), h.length)
+            } else {
+                val hd = heading + sgn * a
+                val end = pos + dirOf(hd) * h.length
+                pts += end
+                segs += BarSeg(SegKind.END_HOOK, 0, pos, end, pos.mid(end), h.length)
+            }
         }
         bar.startHook?.let { h ->
             val sgn = if (h.angleDeg < 0) -side else side
-            val hd = 180.0 - sgn * abs(h.angleDeg)
+            val a = abs(h.angleDeg)
             val start = Pt(0.0, 0.0)
-            val end = start + dirOf(hd) * h.length
-            pts.add(0, end)
-            segs.add(0, BarSeg(SegKind.START_HOOK, 0, start, end, start.mid(end), h.length))
+            if (h.type == HookType.CRANK) {
+                val p1 = start + dirOf(180.0 - sgn * a) * h.inclineLength()
+                val p2 = p1 + dirOf(180.0) * h.length
+                pts.add(0, p1); pts.add(0, p2)
+                val foot = start + dirOf(180.0) * (h.inclineLength() * kotlin.math.cos(Math.toRadians(a)))
+                segs.add(0, BarSeg(SegKind.START_HOOK, 1, foot, p1, foot.mid(p1), h.offset))
+                segs.add(0, BarSeg(SegKind.START_HOOK, 0, p1, p2, p1.mid(p2), h.length))
+            } else {
+                val hd = 180.0 - sgn * a
+                val end = start + dirOf(hd) * h.length
+                pts.add(0, end)
+                segs.add(0, BarSeg(SegKind.START_HOOK, 0, start, end, start.mid(end), h.length))
+            }
         }
         return BarPath(pts, segs)
     }
@@ -184,6 +206,19 @@ object SdBarGeometry {
 
     /** ركن ثني: مكانه، واتجاه "جوّه" الزاوية (لمكان رقمها)، وقيمة الثنية. */
     data class BendMark(val index: Int, val at: Pt, val inside: Pt, val angle: Double)
+
+    /**
+     * الطرف رايح فين في الرسم: "Up" / "Down" / "Left" / "Right" — للزرار اللي
+     * بيقلب الجنش أو التكسيح فوق وتحت.
+     */
+    fun hookDirection(bar: SdBar, end: Boolean): String? {
+        val kind = if (end) SegKind.END_HOOK else SegKind.START_HOOK
+        val h = (if (end) bar.endHook else bar.startHook) ?: return null
+        val segs = path(bar).segs.filter { it.kind == kind }
+        val s = segs.firstOrNull { it.index == if (h.type == HookType.CRANK) 1 else 0 } ?: return null
+        val v = s.b - s.a
+        return if (abs(v.y) >= abs(v.x)) (if (v.y >= 0) "Up" else "Down") else (if (v.x >= 0) "Right" else "Left")
+    }
 
     fun bendMarks(bar: SdBar): List<BendMark> {
         if (bar.shape == BarShape.CIRCULAR || bar.bends.isEmpty()) return emptyList()
