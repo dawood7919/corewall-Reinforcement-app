@@ -21,7 +21,11 @@ import com.corewall.qaqc.sdbars.engine.*
 
 /** لوحة الخصائص — بتتعرض جنب اللوحة على التابلت، وكـbottom sheet على الموبايل. */
 @Composable
-fun SdPropertiesContent(sd: SdBarsViewModel, modifier: Modifier = Modifier) {
+fun SdPropertiesContent(
+    sd: SdBarsViewModel,
+    modifier: Modifier = Modifier,
+    header: @Composable ColumnScope.() -> Unit = {}
+) {
     val doc by sd.doc.collectAsStateWithLifecycle()
     val selection by sd.selection.collectAsStateWithLifecycle()
     val e = selection?.let { doc.byId(it) }
@@ -31,7 +35,8 @@ fun SdPropertiesContent(sd: SdBarsViewModel, modifier: Modifier = Modifier) {
             .verticalScroll(rememberScrollState())
             .padding(12.dp)
     ) {
-        Text("Properties", fontWeight = FontWeight.Bold, color = SdColors.text, fontSize = 16.sp)
+        header()
+        Text("Selected object", fontWeight = FontWeight.Bold, color = SdColors.text, fontSize = 16.sp)
         when (e) {
             null -> {
                 Spacer(Modifier.height(8.dp))
@@ -158,9 +163,9 @@ private fun BarProperties(sd: SdBarsViewModel, e: SdBarEntity, std: SdStandard) 
     val uw = SdWeight.unitWeight(bar.diameter)
     val total = cut.value?.let { it * bar.quantity / 1000.0 }
     Text(
-        "Unit weight ${"%.3f".format(uw)} kg/m · Total length " +
-            (total?.let { "%.2f m".format(it) } ?: "—") + " · Total weight " +
-            (total?.let { "%.2f kg".format(it * uw) } ?: "—"),
+        "Unit weight ${fx(uw, 3)} kg/m · Total length " +
+            (total?.let { fx(it, 2) + " m" } ?: "—") + " · Total weight " +
+            (total?.let { fx(it * uw, 2) + " kg" } ?: "—"),
         fontSize = 12.sp, color = SdColors.textMuted, modifier = Modifier.padding(top = 4.dp)
     )
 

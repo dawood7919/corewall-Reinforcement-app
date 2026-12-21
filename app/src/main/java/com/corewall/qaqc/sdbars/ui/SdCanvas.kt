@@ -60,7 +60,10 @@ fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifi
     val slop = LocalViewConfiguration.current.touchSlop
     val interaction = remember(sd, st) { SdInteraction(sd, st, slop, dp) }
 
-    LaunchedEffect(fitRequest, st.ready) { if (st.ready) st.fit(sd.doc.value) }
+    // طلب الملاءمة بيتنفّذ مرة واحدة — مش كل ما اللوحة ترجع للعرض بعد تبويب تاني.
+    LaunchedEffect(fitRequest, st.ready) {
+        if (st.ready && st.fitSeen != fitRequest) { st.fitSeen = fitRequest; st.fit(sd.doc.value) }
+    }
     LaunchedEffect(focus) {
         val id = focus ?: return@LaunchedEffect
         sd.doc.value.byId(id)?.let { st.centerOn(SdHit.bounds(it).inflate(300.0)) }
@@ -225,7 +228,7 @@ private fun DrawScope.drawRulers(vp: SdViewport, dp: Float, m: TextMeasurer) {
         val sx = (x * vp.scale + vp.tx).toFloat()
         if (sx > h) {
             drawLine(SdColors.toolbarMuted, Offset(sx, h - 6 * dp), Offset(sx, h), 1f)
-            drawText(m, fmtLen(x), Offset(sx + 2 * dp, 2 * dp), style)
+            drawText(m.measure(fmtLen(x), style), topLeft = Offset(sx + 2 * dp, 2 * dp))
         }
         x += step
     }
@@ -235,13 +238,13 @@ private fun DrawScope.drawRulers(vp: SdViewport, dp: Float, m: TextMeasurer) {
         if (sy > h) {
             drawLine(SdColors.toolbarMuted, Offset(h - 6 * dp, sy), Offset(h, sy), 1f)
             rotate(-90f, Offset(2 * dp, sy - 2 * dp)) {
-                drawText(m, fmtLen(y), Offset(2 * dp, sy - 2 * dp), style)
+                drawText(m.measure(fmtLen(y), style), topLeft = Offset(2 * dp, sy - 2 * dp))
             }
         }
         y += step
     }
     drawRect(SdColors.toolbar, Offset(0f, 0f), Size(h, h))
-    drawText(m, "mm", Offset(1.5f * dp, 3 * dp), style.copy(fontSize = 7.sp))
+    drawText(m.measure("mm", style.copy(fontSize = 7.sp)), topLeft = Offset(1.5f * dp, 3 * dp))
 }
 
 // ═════════════════════════════════════════════════ الكائنات

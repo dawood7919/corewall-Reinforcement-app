@@ -3,13 +3,13 @@ package com.corewall.qaqc.sdbars.ui
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.CallMade
@@ -18,18 +18,23 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -54,33 +59,38 @@ private data class ToolItem(
     val onClick: () -> Unit
 )
 
+/** التبويبات: الرسم هو الشاشة؛ الجدول والبيانات بيتفتحوا بس لما تطلبهم. */
+private enum class SdTab(val label: String) { DRAW("Drawing"), BBS("BBS"), DATA("Data") }
+
 /**
- * مساحة عمل SD Bars. اللوحة هي قلب الشاشة؛ كل حاجة تانية (الأدوات،
- * الخصائص، الجدول) حواليها وبتتقفل عشان توسّعها.
+ * مساحة عمل SD Bars.
+ *
+ * تبويب الرسم = لوحة بس: شريط أدوات عايم تحت، وأزرار التكبير على الجنب.
+ * الجدول والخصائص وبيانات اللوحة كل واحد في تبويبه — مفيش لوحات فوق الرسم.
+ *
+ * الاتجاه ثابت LTR: الرسم الهندسي ومحاوره ومساطره مابيتقلبوش مع لغة التطبيق.
  */
 @Composable
 fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Workspace(onClose, modifier)
+    }
+}
+
+@Composable
+private fun Workspace(onClose: () -> Unit, modifier: Modifier) {
     val sd: SdBarsViewModel = viewModel()
     val st = remember { SdCanvasState() }
 
     val meta by sd.meta.collectAsStateWithLifecycle()
-    val tool by sd.tool.collectAsStateWithLifecycle()
-    val grid by sd.grid.collectAsStateWithLifecycle()
-    val snap by sd.snap.collectAsStateWithLifecycle()
-    val layout by sd.layout.collectAsStateWithLifecycle()
     val dirty by sd.dirty.collectAsStateWithLifecycle()
-    val canUndo by sd.canUndo.collectAsStateWithLifecycle()
-    val canRedo by sd.canRedo.collectAsStateWithLifecycle()
     val message by sd.message.collectAsStateWithLifecycle()
     val request by sd.request.collectAsStateWithLifecycle()
-    val selection by sd.selection.collectAsStateWithLifecycle()
     val doc by sd.doc.collectAsStateWithLifecycle()
+    val summary by sd.summary.collectAsStateWithLifecycle()
 
+    var tab by rememberSaveable { mutableStateOf(SdTab.DRAW) }
     var dialog by remember { mutableStateOf<String?>(null) }
-    var bbsState by remember { mutableStateOf(BbsPanelState.EXPANDED) }
-    var bbsHeight by remember { mutableStateOf(220.dp) }
-    var phoneProps by remember { mutableStateOf(false) }
-    var toolsOpen by remember { mutableStateOf(true) }
     val snackbar = remember { SnackbarHostState() }
 
     // الحفظ: عند الخروج من الشاشة، وعند خروج التطبيق للخلفية.
@@ -91,30 +101,9 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         message?.let { snackbar.showSnackbar(it); sd.clearMessage() }
     }
 
-    BackHandler(enabled = st.draft != null) { st.cancelDraft() }
-
-    val tools = listOf(
-        ToolItem("Select", ToolIcon.Vec(Icons.Filled.HighlightAlt), tool == SdTool.SELECT) { sd.setTool(SdTool.SELECT) },
-        ToolItem("Pen", ToolIcon.Vec(Icons.Filled.Draw), tool == SdTool.PEN) { sd.setTool(SdTool.PEN) },
-        ToolItem("Line", ToolIcon.Draw(Glyph.LINE), tool == SdTool.LINE) { sd.setTool(SdTool.LINE) },
-        ToolItem("Polyline", ToolIcon.Vec(Icons.Filled.Timeline), tool == SdTool.POLYLINE) { sd.setTool(SdTool.POLYLINE) },
-        ToolItem("Rectangle", ToolIcon.Vec(Icons.Filled.CropSquare), tool == SdTool.RECT) { sd.setTool(SdTool.RECT) },
-        ToolItem("Arc", ToolIcon.Draw(Glyph.ARC), tool == SdTool.ARC) { sd.setTool(SdTool.ARC) },
-        ToolItem("Circle", ToolIcon.Vec(Icons.Filled.RadioButtonUnchecked), tool == SdTool.CIRCLE) { sd.setTool(SdTool.CIRCLE) },
-        ToolItem("Dimension", ToolIcon.Vec(Icons.Filled.Straighten), tool == SdTool.DIMENSION) { sd.setTool(SdTool.DIMENSION) },
-        ToolItem("Text", ToolIcon.Vec(Icons.Filled.TextFields), tool == SdTool.TEXT) { sd.setTool(SdTool.TEXT) },
-        ToolItem("Arrow", ToolIcon.Vec(Icons.AutoMirrored.Filled.CallMade), tool == SdTool.ARROW) { sd.setTool(SdTool.ARROW) },
-        ToolItem("Eraser", ToolIcon.Vec(Icons.Filled.DeleteSweep), tool == SdTool.ERASER) { sd.setTool(SdTool.ERASER) },
-        ToolItem("Shapes", ToolIcon.Vec(Icons.Filled.Category)) { sd.request(SdRequest.ShapeLibrary) },
-        ToolItem("Undo", ToolIcon.Vec(Icons.AutoMirrored.Filled.Undo), enabled = canUndo) { sd.undo() },
-        ToolItem("Redo", ToolIcon.Vec(Icons.AutoMirrored.Filled.Redo), enabled = canRedo) { sd.redo() },
-        ToolItem("Grid", ToolIcon.Vec(Icons.Filled.GridOn), grid) { sd.toggleGrid() },
-        ToolItem("Snap", ToolIcon.Vec(Icons.Filled.GpsFixed), snap) { sd.toggleSnap() },
-        ToolItem("Zoom in", ToolIcon.Draw(Glyph.ZOOM_IN)) { st.zoom(1.4) },
-        ToolItem("Zoom out", ToolIcon.Draw(Glyph.ZOOM_OUT)) { st.zoom(1 / 1.4) },
-        ToolItem("Fit", ToolIcon.Vec(Icons.Filled.FitScreen)) { st.fit(sd.doc.value) },
-        ToolItem("Pan", ToolIcon.Vec(Icons.Filled.PanTool), tool == SdTool.PAN) { sd.setTool(SdTool.PAN) },
-    )
+    BackHandler(enabled = tab != SdTab.DRAW || st.draft != null) {
+        if (st.draft != null) st.cancelDraft() else tab = SdTab.DRAW
+    }
 
     Scaffold(
         modifier = modifier,
@@ -122,64 +111,46 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         containerColor = SdColors.canvas,
         contentWindowInsets = WindowInsets(0, 0, 0, 0)
     ) { pad ->
-        BoxWithConstraints(Modifier.padding(pad).fillMaxSize()) {
-            val wide = maxWidth >= 720.dp
-            val totalH = maxHeight
-            Column(Modifier.fillMaxSize()) {
-                TopBar(
-                    sd, wide, dirty,
-                    onBack = { sd.flush(); onClose() },
-                    onMeta = { dialog = "meta" },
-                    onMenu = { key -> if (key == "settings") sd.request(SdRequest.Settings) else dialog = key },
-                    toolsOpen = toolsOpen,
-                    onToggleTools = { toolsOpen = !toolsOpen },
-                    onLayout = { l ->
-                        sd.setLayout(l)
-                        if (l.bbs && bbsState == BbsPanelState.HIDDEN) bbsState = BbsPanelState.EXPANDED
-                    },
-                    layout = layout
-                )
-                if (!wide && toolsOpen) ToolStrip(tools)
-                Row(Modifier.weight(1f)) {
-                    if (wide && toolsOpen) ToolRail(tools)
-                    Column(Modifier.weight(1f)) {
-                        Box(Modifier.weight(1f).fillMaxWidth().clip(RoundedCornerShape(0.dp))) {
-                            SdCanvas(sd, st)
-                            CanvasOverlay(sd, st, tool)
-                            if (!wide && layout.properties && selection != null) {
-                                ExtendedFloatingActionButton(
-                                    onClick = { phoneProps = true },
-                                    icon = { Icon(Icons.Filled.Edit, null) },
-                                    text = { Text("Properties") },
-                                    containerColor = SdColors.toolbar,
-                                    contentColor = SdColors.toolbarText,
-                                    modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp)
-                                )
-                            }
-                        }
-                        if (layout.bbs && bbsState != BbsPanelState.HIDDEN) {
-                            SdBbsPanel(
-                                sd, bbsState, { bbsState = it }, bbsHeight, { bbsHeight = it },
-                                maxHeight = (totalH * 0.7f).coerceAtLeast(160.dp)
-                            )
-                        }
-                        StatusBar(sd, st, tool,
-                            bbsHidden = layout.bbs && bbsState == BbsPanelState.HIDDEN,
-                            onRestoreBbs = { bbsState = BbsPanelState.EXPANDED })
-                    }
-                    if (wide && layout.properties) {
-                        SdPropertiesContent(sd, Modifier.width(340.dp).fillMaxHeight())
+        Column(Modifier.padding(pad).fillMaxSize()) {
+            TopBar(
+                tab = tab,
+                onTab = { tab = it },
+                bbsBadge = summary.incomplete,
+                dirty = dirty,
+                onBack = { sd.flush(); onClose() },
+                onSave = { sd.save() },
+                onMenu = { key -> if (key == "settings") sd.request(SdRequest.Settings) else dialog = key }
+            )
+            Box(Modifier.weight(1f).fillMaxWidth()) {
+                // الرسم بيفضل متركّب حتى وإنت في تبويب تاني: التكبير والمكان
+                // بيفضلوا زي ما هم لما ترجع.
+                DrawTab(sd, st, visible = tab == SdTab.DRAW, onEdit = { tab = SdTab.DATA })
+                when (tab) {
+                    SdTab.DRAW -> Unit
+                    SdTab.BBS -> SdBbsTab(
+                        sd,
+                        onShow = { id -> sd.focusEntity(id); tab = SdTab.DRAW },
+                        onEdit = { id -> sd.select(id); tab = SdTab.DATA },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    SdTab.DATA -> SdPropertiesContent(sd, Modifier.fillMaxSize()) {
+                        DrawingCard(
+                            meta?.number ?: "…", meta?.revision ?: "", meta?.title ?: "",
+                            listOfNotNull(meta?.project, meta?.building, meta?.floor, meta?.element)
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            onEdit = { dialog = "meta" },
+                            onOpen = { dialog = "open" },
+                            onRevisions = { dialog = "revisions" },
+                            onExport = { dialog = "export" }
+                        )
+                        Spacer(Modifier.height(12.dp))
                     }
                 }
             }
         }
     }
 
-    if (phoneProps && selection != null) {
-        PropertiesSheet(sd) { phoneProps = false }
-    }
-
-    // ── نوافذ مطلوبة من اللوحة أو من اللوحات الجانبية
+    // ── نوافذ مطلوبة من اللوحة أو من التبويبات
     when (val r = request) {
         is SdRequest.EditLeg -> {
             val bar = (doc.byId(r.entityId) as? SdBarEntity)?.bar
@@ -210,6 +181,7 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             val bc = SdBarGeometry.path(proto).bounds.center
             sd.addBar(proto.copy(origin = c - bc, element = meta?.element ?: ""))
             sd.setTool(SdTool.SELECT)
+            tab = SdTab.DRAW
             sd.request(null)
         }
         null -> Unit
@@ -220,7 +192,7 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
             SdMetaDialog("Drawing information", m, "Save", onDismiss = { dialog = null }) { sd.updateMeta(it); dialog = null }
         }
         "new" -> SdMetaDialog("New drawing", sd.newDrawingTemplate(), "Create", onDismiss = { dialog = null }) {
-            sd.createDrawing(it); dialog = null
+            sd.createDrawing(it); dialog = null; tab = SdTab.DRAW
         }
         "open" -> SdDrawingsDialog(sd, onDismiss = { dialog = null }, onNew = { dialog = "new" })
         "saveas" -> meta?.let { m ->
@@ -232,89 +204,56 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun PropertiesSheet(sd: SdBarsViewModel, onDismiss: () -> Unit) {
-    val state = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-    ModalBottomSheet(onDismissRequest = onDismiss, sheetState = state, containerColor = SdColors.panel) {
-        SdPropertiesContent(sd, Modifier.fillMaxWidth().heightIn(max = 560.dp))
-    }
-}
-
 // ═════════════════════════════════════════════ الشريط العلوي
 
 @Composable
 private fun TopBar(
-    sd: SdBarsViewModel,
-    wide: Boolean,
+    tab: SdTab,
+    onTab: (SdTab) -> Unit,
+    bbsBadge: Int,
     dirty: Boolean,
     onBack: () -> Unit,
-    onMeta: () -> Unit,
-    onMenu: (String) -> Unit,
-    toolsOpen: Boolean,
-    onToggleTools: () -> Unit,
-    onLayout: (SdLayout) -> Unit,
-    layout: SdLayout
+    onSave: () -> Unit,
+    onMenu: (String) -> Unit
 ) {
-    val meta by sd.meta.collectAsStateWithLifecycle()
     var more by remember { mutableStateOf(false) }
-    var layoutMenu by remember { mutableStateOf(false) }
     Row(
-        Modifier.fillMaxWidth().background(SdColors.toolbar).heightIn(min = 52.dp).padding(end = 2.dp),
+        Modifier.fillMaxWidth().background(SdColors.toolbar).height(52.dp).padding(horizontal = 2.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back", tint = SdColors.toolbarText) }
-        Box(
-            Modifier.size(30.dp).clip(RoundedCornerShape(6.dp)).background(SdColors.toolActive),
-            contentAlignment = Alignment.Center
-        ) { Icon(Icons.Filled.Architecture, null, tint = Color.White, modifier = Modifier.size(20.dp)) }
-        Spacer(Modifier.width(8.dp))
-        Column(Modifier.clickable(onClick = onMeta)) {
-            Text("SD Bars", color = SdColors.toolbarText, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-            Text(
-                meta?.let { "${it.number} · Rev ${it.revision}" } ?: "…",
-                color = SdColors.toolbarMuted, fontSize = 11.sp, maxLines = 1
-            )
-        }
-        Spacer(Modifier.width(8.dp))
+
+        // تبويبات مقسّمة — المختار بلون واضح.
         Row(
-            Modifier.weight(1f).horizontalScroll(rememberScrollState()),
-            verticalAlignment = Alignment.CenterVertically
+            Modifier.weight(1f).height(36.dp).clip(RoundedCornerShape(18.dp)).background(SdColors.toolbarHigh).padding(3.dp)
         ) {
-            val m = meta
-            MetaChip("Project", m?.project, onMeta)
-            MetaChip("Building", m?.building, onMeta)
-            MetaChip("Floor", m?.floor, onMeta)
-            MetaChip("Element", m?.element, onMeta)
-        }
-        IconButton(onClick = { sd.save() }) {
-            Box {
-                Icon(Icons.Filled.Save, "Save", tint = SdColors.toolbarText)
-                if (dirty) Box(
-                    Modifier.size(8.dp).align(Alignment.TopEnd).clip(CircleShape).background(Color(0xFFFFB74D))
-                )
+            SdTab.entries.forEach { t ->
+                val sel = t == tab
+                Box(
+                    Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(15.dp))
+                        .background(if (sel) Color.White else Color.Transparent)
+                        .clickable { onTab(t) },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            t.label, fontSize = 13.sp,
+                            fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            color = if (sel) SdColors.toolbar else SdColors.toolbarText
+                        )
+                        if (t == SdTab.BBS && bbsBadge > 0) {
+                            Spacer(Modifier.width(4.dp))
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(SdColors.error))
+                        }
+                    }
+                }
             }
         }
-        if (wide) IconButton(onClick = onToggleTools) {
-            Icon(if (toolsOpen) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, "Toggle tools", tint = SdColors.toolbarText)
-        }
-        Box {
-            IconButton(onClick = { layoutMenu = true }) { Icon(Icons.Filled.ViewColumn, "Layout", tint = SdColors.toolbarText) }
-            DropdownMenu(expanded = layoutMenu, onDismissRequest = { layoutMenu = false }) {
-                SdLayout.entries.forEach { l ->
-                    DropdownMenuItem(
-                        text = { Text(l.label) },
-                        leadingIcon = { if (l == layout) Icon(Icons.Filled.Check, null) },
-                        onClick = { layoutMenu = false; onLayout(l) }
-                    )
-                }
-                if (!wide) {
-                    HorizontalDivider()
-                    DropdownMenuItem(
-                        text = { Text(if (toolsOpen) "Hide toolbar" else "Show toolbar") },
-                        onClick = { layoutMenu = false; onToggleTools() }
-                    )
-                }
+
+        IconButton(onClick = onSave) {
+            Box {
+                Icon(Icons.Filled.Save, "Save", tint = SdColors.toolbarText)
+                if (dirty) Box(Modifier.size(8.dp).align(Alignment.TopEnd).clip(CircleShape).background(Color(0xFFFFB74D)))
             }
         }
         Box {
@@ -338,72 +277,192 @@ private fun TopBar(
     }
 }
 
-@Composable
-private fun MetaChip(label: String, value: String?, onClick: () -> Unit) {
-    Column(
-        Modifier
-            .padding(horizontal = 3.dp)
-            .clip(RoundedCornerShape(6.dp))
-            .background(SdColors.toolbarHigh)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 3.dp)
-    ) {
-        Text(label, color = SdColors.toolbarMuted, fontSize = 9.sp)
-        Text(
-            value?.ifBlank { "—" } ?: "—", color = SdColors.toolbarText, fontSize = 12.sp,
-            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 140.dp)
-        )
-    }
-}
-
-// ═════════════════════════════════════════════ شريط الأدوات
+// ═════════════════════════════════════════════ تبويب الرسم
 
 @Composable
-private fun ToolRail(tools: List<ToolItem>) {
-    Column(
-        Modifier.width(64.dp).fillMaxHeight().background(SdColors.toolbar).verticalScroll(rememberScrollState()),
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        tools.forEachIndexed { i, t ->
-            if (i == 11 || i == 12 || i == 14 || i == 16) HorizontalDivider(Modifier.width(40.dp), color = SdColors.toolbarHigh)
-            ToolButton(t)
+private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, visible: Boolean, onEdit: () -> Unit) {
+    val tool by sd.tool.collectAsStateWithLifecycle()
+    val grid by sd.grid.collectAsStateWithLifecycle()
+    val snap by sd.snap.collectAsStateWithLifecycle()
+    val canUndo by sd.canUndo.collectAsStateWithLifecycle()
+    val canRedo by sd.canRedo.collectAsStateWithLifecycle()
+    val selection by sd.selection.collectAsStateWithLifecycle()
+    val doc by sd.doc.collectAsStateWithLifecycle()
+    val meta by sd.meta.collectAsStateWithLifecycle()
+
+    val tools = listOf(
+        ToolItem("Select", ToolIcon.Vec(Icons.Filled.HighlightAlt), tool == SdTool.SELECT) { sd.setTool(SdTool.SELECT) },
+        ToolItem("Pan", ToolIcon.Vec(Icons.Filled.PanTool), tool == SdTool.PAN) { sd.setTool(SdTool.PAN) },
+        ToolItem("Pen", ToolIcon.Vec(Icons.Filled.Draw), tool == SdTool.PEN) { sd.setTool(SdTool.PEN) },
+        ToolItem("Line", ToolIcon.Draw(Glyph.LINE), tool == SdTool.LINE) { sd.setTool(SdTool.LINE) },
+        ToolItem("Polyline", ToolIcon.Vec(Icons.Filled.Timeline), tool == SdTool.POLYLINE) { sd.setTool(SdTool.POLYLINE) },
+        ToolItem("Rectangle", ToolIcon.Vec(Icons.Filled.CropSquare), tool == SdTool.RECT) { sd.setTool(SdTool.RECT) },
+        ToolItem("Arc", ToolIcon.Draw(Glyph.ARC), tool == SdTool.ARC) { sd.setTool(SdTool.ARC) },
+        ToolItem("Circle", ToolIcon.Vec(Icons.Filled.RadioButtonUnchecked), tool == SdTool.CIRCLE) { sd.setTool(SdTool.CIRCLE) },
+        ToolItem("Dimension", ToolIcon.Vec(Icons.Filled.Straighten), tool == SdTool.DIMENSION) { sd.setTool(SdTool.DIMENSION) },
+        ToolItem("Text", ToolIcon.Vec(Icons.Filled.TextFields), tool == SdTool.TEXT) { sd.setTool(SdTool.TEXT) },
+        ToolItem("Arrow", ToolIcon.Vec(Icons.AutoMirrored.Filled.CallMade), tool == SdTool.ARROW) { sd.setTool(SdTool.ARROW) },
+        ToolItem("Eraser", ToolIcon.Vec(Icons.Filled.DeleteSweep), tool == SdTool.ERASER) { sd.setTool(SdTool.ERASER) },
+    )
+
+    // مخفي = مش مترسوم ومش بياخد لمس، بس حالته (التكبير) محفوظة.
+    if (!visible) return
+
+    Box(Modifier.fillMaxSize()) {
+        SdCanvas(sd, st)
+
+        // ── رقم اللوحة والإحداثيات (فوق شمال، بعد المسطرة)
+        Column(Modifier.align(Alignment.TopStart).padding(start = 26.dp, top = 26.dp)) {
+            Text(
+                meta?.let { "${it.number}  Rev ${it.revision}" } ?: "",
+                fontSize = 11.sp, fontWeight = FontWeight.Bold, color = SdColors.textMuted
+            )
+            val c = st.cursor
+            val dp = LocalDensity.current.density
+            Text(
+                (c?.let { "X ${SdCutting.fmt(it.x)}  Y ${SdCutting.fmt(it.y)}  ·  " } ?: "") +
+                    "grid ${SdCutting.fmt(SdViewport.gridStep(st.vp.scale, 16.0 * dp))}",
+                fontSize = 10.sp, color = SdColors.textMuted, fontFamily = FontFamily.Monospace
+            )
+        }
+
+        // ── أزرار العرض (يمين)
+        Column(
+            Modifier.align(Alignment.TopEnd).padding(top = 26.dp, end = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            RoundButton("Zoom in", ToolIcon.Draw(Glyph.ZOOM_IN)) { st.zoom(1.4) }
+            RoundButton("Zoom out", ToolIcon.Draw(Glyph.ZOOM_OUT)) { st.zoom(1 / 1.4) }
+            RoundButton("Fit", ToolIcon.Vec(Icons.Filled.FitScreen)) { st.fit(sd.doc.value) }
+            Spacer(Modifier.height(4.dp))
+            RoundButton("Grid", ToolIcon.Vec(Icons.Filled.GridOn), active = grid) { sd.toggleGrid() }
+            RoundButton("Snap", ToolIcon.Vec(Icons.Filled.GpsFixed), active = snap) { sd.toggleSnap() }
+        }
+
+        DraftControls(sd, st)
+
+        // ── تحت: السيخ المختار + شريط الأدوات
+        Column(
+            Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            val sel = selection?.let { doc.byId(it) }
+            if (sel != null) {
+                SelectionChip(sel, doc.standard, onEdit = onEdit, onDelete = { sd.deleteSelected() })
+                Spacer(Modifier.height(6.dp))
+            }
+            ToolDock(
+                tools = tools,
+                activeLabel = tools.firstOrNull { it.active }?.label ?: "",
+                canUndo = canUndo, canRedo = canRedo,
+                onUndo = { sd.undo() }, onRedo = { sd.redo() },
+                onShapes = { sd.request(SdRequest.ShapeLibrary) }
+            )
         }
     }
 }
 
 @Composable
-private fun ToolStrip(tools: List<ToolItem>) {
+private fun SelectionChip(e: SdEntity, std: SdStandard, onEdit: () -> Unit, onDelete: () -> Unit) {
+    val text = when (e) {
+        is SdBarEntity -> {
+            val b = e.bar
+            val cut = SdCutting.compute(b, std)
+            "${b.mark} · ${b.quantity} × T${b.diameter} · " +
+                (cut.value?.let { "L ${SdCutting.fmt(it)} mm" } ?: "missing data")
+        }
+        is SdDimension -> "Dimension ${SdCutting.fmt(e.value)} mm"
+        is SdLine -> "Line ${SdCutting.fmt(e.a.dist(e.b))} mm"
+        else -> e::class.simpleName?.removePrefix("Sd") ?: "Object"
+    }
+    val warn = e is SdBarEntity && SdCutting.compute(e.bar, std).status == CutStatus.INCOMPLETE
     Row(
-        Modifier.fillMaxWidth().background(SdColors.toolbar).horizontalScroll(rememberScrollState()),
+        Modifier.shadow(4.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
+            .background(Color.White).padding(start = 14.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        tools.forEach { ToolButton(it) }
+        if (warn) {
+            Icon(Icons.Filled.ErrorOutline, null, tint = SdColors.error, modifier = Modifier.size(16.dp))
+            Spacer(Modifier.width(4.dp))
+        }
+        Text(text, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, color = SdColors.text,
+            maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 240.dp))
+        TextButton(onClick = onEdit) { Text("Edit") }
+        IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+            Icon(Icons.Filled.Delete, "Delete", tint = SdColors.textMuted, modifier = Modifier.size(18.dp))
+        }
     }
 }
 
 @Composable
-private fun ToolButton(t: ToolItem) {
-    val bg = if (t.active) SdColors.toolActive else Color.Transparent
+private fun ToolDock(
+    tools: List<ToolItem>,
+    activeLabel: String,
+    canUndo: Boolean,
+    canRedo: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onShapes: () -> Unit
+) {
+    Column(
+        Modifier.shadow(8.dp, RoundedCornerShape(16.dp)).clip(RoundedCornerShape(16.dp)).background(SdColors.toolbar)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // ثابتين على الشمال: مكتبة الأشكال (أهم مدخل للأسياخ) + تراجع/إعادة.
+            DockButton(ToolItem("Bar shapes", ToolIcon.Vec(Icons.Filled.Category), onClick = onShapes), accent = true)
+            DockButton(ToolItem("Undo", ToolIcon.Vec(Icons.AutoMirrored.Filled.Undo), enabled = canUndo, onClick = onUndo))
+            DockButton(ToolItem("Redo", ToolIcon.Vec(Icons.AutoMirrored.Filled.Redo), enabled = canRedo, onClick = onRedo))
+            Box(Modifier.width(1.dp).height(28.dp).background(SdColors.toolbarHigh))
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                tools.forEach { DockButton(it) }
+            }
+        }
+        Text(
+            activeLabel, color = SdColors.toolbarMuted, fontSize = 10.sp,
+            modifier = Modifier.align(Alignment.CenterHorizontally).padding(bottom = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun DockButton(t: ToolItem, accent: Boolean = false) {
     val fg = when {
-        !t.enabled -> SdColors.toolbarMuted.copy(alpha = 0.4f)
-        t.active -> Color.White
+        !t.enabled -> SdColors.toolbarMuted.copy(alpha = 0.35f)
+        t.active || accent -> Color.White
         else -> SdColors.toolbarText
     }
-    Column(
-        Modifier
-            .padding(2.dp)
-            .size(width = 58.dp, height = 54.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(bg)
+    Box(
+        Modifier.padding(3.dp).size(44.dp).clip(RoundedCornerShape(12.dp))
+            .background(
+                when {
+                    t.active -> SdColors.toolActive
+                    accent -> SdColors.toolbarHigh
+                    else -> Color.Transparent
+                }
+            )
             .clickable(enabled = t.enabled, onClick = t.onClick),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center
+        contentAlignment = Alignment.Center
     ) {
         when (val ic = t.icon) {
             is ToolIcon.Vec -> Icon(ic.v, t.label, tint = fg, modifier = Modifier.size(22.dp))
             is ToolIcon.Draw -> GlyphIcon(ic.g, fg)
         }
-        Text(t.label, color = fg, fontSize = 9.sp, maxLines = 1)
+    }
+}
+
+@Composable
+private fun RoundButton(label: String, icon: ToolIcon, active: Boolean = false, onClick: () -> Unit) {
+    val fg = if (active) Color.White else SdColors.toolbar
+    Box(
+        Modifier.size(42.dp).shadow(3.dp, CircleShape).clip(CircleShape)
+            .background(if (active) SdColors.toolActive else Color.White)
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        when (icon) {
+            is ToolIcon.Vec -> Icon(icon.v, label, tint = fg, modifier = Modifier.size(20.dp))
+            is ToolIcon.Draw -> GlyphIcon(icon.g, fg)
+        }
     }
 }
 
@@ -419,7 +478,7 @@ private fun GlyphIcon(g: Glyph, color: Color) {
                 drawCircle(color, 2.5.dp.toPx(), Offset(w * 0.85f, h * 0.15f))
             }
             Glyph.ARC -> {
-                drawArc(color, 200f, 140f, false, Offset(w * 0.1f, h * 0.3f), androidx.compose.ui.geometry.Size(w * 0.8f, h * 0.8f), style = s)
+                drawArc(color, 200f, 140f, false, Offset(w * 0.1f, h * 0.3f), Size(w * 0.8f, h * 0.8f), style = s)
                 drawCircle(color, 2.dp.toPx(), Offset(w * 0.5f, h * 0.7f))
             }
             Glyph.ZOOM_IN, Glyph.ZOOM_OUT -> {
@@ -433,88 +492,60 @@ private fun GlyphIcon(g: Glyph, color: Color) {
     }
 }
 
-// ═════════════════════════════════════════════ فوق اللوحة
-
+/** أزرار إنهاء الخط المتصل والقوس — بتظهر بس وإنت بترسمهم. */
 @Composable
-private fun BoxScope.CanvasOverlay(sd: SdBarsViewModel, st: SdCanvasState, tool: SdTool) {
+private fun BoxScope.DraftControls(sd: SdBarsViewModel, st: SdCanvasState) {
     val interaction = remember(sd, st) { SdInteraction(sd, st, 0f, 1f) }
     val d = st.draft
-    if (d is SdDraft.Poly || d is SdDraft.Arc3) {
-        Row(
-            Modifier.align(Alignment.TopCenter).padding(top = 28.dp)
-                .clip(RoundedCornerShape(20.dp)).background(SdColors.toolbar.copy(alpha = 0.92f))
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (d is SdDraft.Poly) {
-                Text("${d.points.size} pts", color = SdColors.toolbarText, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
-                TextButton(enabled = d.points.size >= 2, onClick = { interaction.finishPoly(false) }) { Text("Finish", color = Color.White) }
-                TextButton(enabled = d.points.size >= 3, onClick = { interaction.finishPoly(true) }) { Text("Close", color = Color.White) }
-            } else if (d is SdDraft.Arc3) {
-                Text("Arc: tap ${3 - d.points.size} more point(s)", color = SdColors.toolbarText, fontSize = 12.sp,
-                    modifier = Modifier.padding(horizontal = 6.dp))
-            }
-            TextButton(onClick = { st.cancelDraft() }) { Text("Cancel", color = Color(0xFFFFB74D)) }
+    if (d !is SdDraft.Poly && d !is SdDraft.Arc3) return
+    Row(
+        Modifier.align(Alignment.TopCenter).padding(top = 64.dp)
+            .shadow(4.dp, RoundedCornerShape(20.dp)).clip(RoundedCornerShape(20.dp))
+            .background(SdColors.toolbar).padding(horizontal = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (d is SdDraft.Poly) {
+            Text("${d.points.size} pts", color = SdColors.toolbarText, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 6.dp))
+            TextButton(enabled = d.points.size >= 2, onClick = { interaction.finishPoly(false) }) { Text("Finish", color = Color.White) }
+            TextButton(enabled = d.points.size >= 3, onClick = { interaction.finishPoly(true) }) { Text("Close", color = Color.White) }
+        } else if (d is SdDraft.Arc3) {
+            Text("Arc: tap ${3 - d.points.size} more point(s)", color = SdColors.toolbarText, fontSize = 12.sp,
+                modifier = Modifier.padding(horizontal = 6.dp))
         }
-    }
-    val hint = when (tool) {
-        SdTool.SELECT -> "Tap to select · drag to move · tap a dimension value to edit it"
-        SdTool.PEN -> "Draw freehand — strokes are kept as editable vector points"
-        SdTool.LINE -> "Drag from start to end point"
-        SdTool.POLYLINE -> "Tap each point · tap the last point to finish · tap the first to close"
-        SdTool.RECT -> "Drag corner to corner"
-        SdTool.ARC -> "Tap start, a point on the arc, then end"
-        SdTool.CIRCLE -> "Drag from centre to radius"
-        SdTool.DIMENSION -> "Tap a line or bar leg, or drag between two points"
-        SdTool.TEXT -> "Tap where the text goes"
-        SdTool.ARROW -> "Drag from tail to head"
-        SdTool.ERASER -> "Tap or swipe over objects to delete them"
-        SdTool.PAN -> "Drag to pan · pinch to zoom"
-    }
-    if (d == null) {
-        Text(
-            hint,
-            color = SdColors.textMuted, fontSize = 11.sp,
-            modifier = Modifier.align(Alignment.TopCenter).padding(top = 22.dp)
-                .clip(RoundedCornerShape(10.dp)).background(Color.White.copy(alpha = 0.85f))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
+        TextButton(onClick = { st.cancelDraft() }) { Text("Cancel", color = Color(0xFFFFB74D)) }
     }
 }
 
+// ═════════════════════════════════════════════ تبويب البيانات
+
 @Composable
-private fun StatusBar(
-    sd: SdBarsViewModel, st: SdCanvasState, tool: SdTool,
-    bbsHidden: Boolean, onRestoreBbs: () -> Unit
+private fun DrawingCard(
+    number: String, revision: String, title: String, info: String,
+    onEdit: () -> Unit, onOpen: () -> Unit, onRevisions: () -> Unit, onExport: () -> Unit
 ) {
-    val snap by sd.snap.collectAsStateWithLifecycle()
-    val grid by sd.grid.collectAsStateWithLifecycle()
-    val c = st.cursor
-    val dp = androidx.compose.ui.platform.LocalDensity.current.density
-    Row(
-        Modifier.fillMaxWidth().background(SdColors.toolbar).heightIn(min = 26.dp).padding(horizontal = 8.dp),
-        verticalAlignment = Alignment.CenterVertically
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(Color.White)
+            .border(1.dp, SdColors.panelLine, RoundedCornerShape(14.dp)).padding(12.dp)
     ) {
-        val style = Modifier.padding(end = 12.dp)
-        Text(tool.label, color = SdColors.toolbarText, fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = style)
-        Text(
-            c?.let { "X ${SdCutting.fmt(it.x)}  Y ${SdCutting.fmt(it.y)}" } ?: "X —  Y —",
-            color = SdColors.toolbarMuted, fontSize = 11.sp, fontFamily = FontFamily.Monospace, modifier = style
-        )
-        Text(
-            "Grid ${SdCutting.fmt(SdViewport.gridStep(st.vp.scale, 16.0 * dp))} mm",
-            color = SdColors.toolbarMuted, fontSize = 11.sp, modifier = style
-        )
-        Text(
-            (if (snap) "SNAP" else "snap off") + if (grid) " · GRID" else "",
-            color = if (snap) Color(0xFF81D4FA) else SdColors.toolbarMuted, fontSize = 11.sp, modifier = style
-        )
-        Spacer(Modifier.weight(1f))
-        if (bbsHidden) {
-            Text(
-                "Show BBS", color = Color(0xFF81D4FA), fontSize = 12.sp, fontWeight = FontWeight.Bold,
-                modifier = Modifier.clickable(onClick = onRestoreBbs).padding(4.dp)
-            )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("$number  ·  Rev $revision", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = SdColors.text)
+                if (title.isNotBlank()) Text(title, fontSize = 13.sp, color = SdColors.text)
+                Text(info.ifBlank { "Project / building / floor / element not set" }, fontSize = 12.sp, color = SdColors.textMuted)
+            }
+            IconButton(onClick = onEdit) { Icon(Icons.Filled.Edit, "Edit drawing information", tint = SdColors.toolActive) }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            OutlinedButton(onClick = onOpen, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(Icons.Filled.FolderOpen, null, Modifier.size(16.dp)); Text(" Drawings", fontSize = 12.sp)
+            }
+            OutlinedButton(onClick = onRevisions, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(Icons.Filled.History, null, Modifier.size(16.dp)); Text(" Revisions", fontSize = 12.sp)
+            }
+            Button(onClick = onExport, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                Icon(Icons.Filled.PictureAsPdf, null, Modifier.size(16.dp)); Text(" Export", fontSize = 12.sp)
+            }
         }
     }
 }

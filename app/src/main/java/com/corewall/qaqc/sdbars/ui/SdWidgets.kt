@@ -132,3 +132,6 @@ fun SdChip(text: String, selected: Boolean, onClick: () -> Unit, modifier: Modif
 }
 
 private fun Modifier.clip8() = this.then(Modifier.clip(RoundedCornerShape(8.dp)))
+
+/** أرقام بنقطة عشرية إنجليزي دايماً — لغة الجهاز عربي بتطلّع "٠,٠٠". */
+fun fx(v: Double, decimals: Int): String = String.format(java.util.Locale.US, "%.${decimals}f", v)

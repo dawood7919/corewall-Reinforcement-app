@@ -36,6 +36,7 @@ class SdCanvasState {
 
     /** بتتكتب من الرسم في كل إطار؛ مش State عشان ماتعملش إعادة رسم. */
     var labelHits: List<LabelHit> = emptyList()
+    var fitSeen = -1
 
     val ready get() = widthPx > 0 && heightPx > 0
 

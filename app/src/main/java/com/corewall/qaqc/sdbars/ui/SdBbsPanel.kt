@@ -1,8 +1,9 @@
 package com.corewall.qaqc.sdbars.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -15,8 +16,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -25,8 +24,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.corewall.qaqc.sdbars.engine.*
-
-enum class BbsPanelState { EXPANDED, COLLAPSED, HIDDEN }
 
 private data class Col(val title: String, val width: Dp, val sort: BbsSort?)
 
@@ -41,90 +38,72 @@ private val COLS = listOf(
     Col("Total L (m)", 84.dp, null),
     Col("kg/m", 64.dp, null),
     Col("Total kg", 84.dp, BbsSort.WEIGHT),
+    Col("", 48.dp, null),
     Col("", 48.dp, null)
 )
 
 /**
- * لوحة جدول التسليح تحت اللوحة. الارتفاع بيتغيّر بالسحب من المقبض،
- * وفيها: تصغير (شريط الإجماليات بس)، تكبير، إخفاء.
+ * تبويب جدول التسليح — شاشة كاملة لوحدها، مش لوحة فوق الرسم.
+ * الضغط على صف بيرجع للرسم ويحدّد السيخ؛ القلم بيفتح خصائصه.
  */
 @Composable
-fun SdBbsPanel(
-    sd: SdBarsViewModel,
-    state: BbsPanelState,
-    onState: (BbsPanelState) -> Unit,
-    height: Dp,
-    onHeight: (Dp) -> Unit,
-    maxHeight: Dp,
-    modifier: Modifier = Modifier
-) {
+fun SdBbsTab(sd: SdBarsViewModel, onShow: (String) -> Unit, onEdit: (String) -> Unit, modifier: Modifier = Modifier) {
     val summary by sd.summary.collectAsStateWithLifecycle()
-    val density = LocalDensity.current
-    // المقبض بيقرا القيم الحالية — مش اللي كانت وقت بدء الإيماءة.
-    val curHeight by rememberUpdatedState(height)
-    val curState by rememberUpdatedState(state)
-    val curOnHeight by rememberUpdatedState(onHeight)
-    Column(modifier.fillMaxWidth().background(Color.White)) {
-        // المقبض + شريط الإجماليات (ظاهر دايماً طالما اللوحة مش مخفية)
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(SdColors.toolbarHigh)
-                .pointerInput(maxHeight) {
-                    detectVerticalDragGestures { change, dy ->
-                        change.consume()
-                        if (curState == BbsPanelState.EXPANDED) {
-                            val nh = (curHeight - with(density) { dy.toDp() }).coerceIn(120.dp, maxHeight)
-                            curOnHeight(nh)
-                        }
-                    }
+    Column(modifier.fillMaxSize().background(SdColors.panel)) {
+        SummaryCards(summary)
+        BbsTable(sd, onShow, onEdit)
+    }
+}
+
+@Composable
+private fun SummaryCards(s: BbsSummary) {
+    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp)) {
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            StatCard("Total weight", fx(s.totalWeight, 2), "kg", Modifier.weight(1.2f), strong = true)
+            StatCard("Total length", fx(s.totalLengthM, 2), "m", Modifier.weight(1f))
+            StatCard("Bars", s.totalQuantity.toString(), "${s.rows} marks", Modifier.weight(1f))
+        }
+        if (s.weightByDiameter.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                s.weightByDiameter.entries.sortedBy { it.key }.forEach { (d, w) ->
+                    Text(
+                        "T$d  ${fx(w, 1)} kg",
+                        fontSize = 12.sp, color = SdColors.text, fontFamily = FontFamily.Monospace,
+                        modifier = Modifier.background(Color.White, RoundedCornerShape(12.dp))
+                            .border(1.dp, SdColors.panelLine, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
                 }
-                .padding(horizontal = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Icon(Icons.Filled.TableRows, null, tint = SdColors.toolbarText, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(6.dp))
-            Text("BBS", color = SdColors.toolbarText, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-            Spacer(Modifier.width(10.dp))
-            SummaryText(summary, Modifier.weight(1f))
-            IconButton(onClick = {
-                onState(if (state == BbsPanelState.EXPANDED) BbsPanelState.COLLAPSED else BbsPanelState.EXPANDED)
-            }) {
-                Icon(
-                    if (state == BbsPanelState.EXPANDED) Icons.Filled.KeyboardArrowDown else Icons.Filled.KeyboardArrowUp,
-                    if (state == BbsPanelState.EXPANDED) "Collapse BBS" else "Expand BBS",
-                    tint = SdColors.toolbarText
-                )
-            }
-            IconButton(onClick = { onState(BbsPanelState.HIDDEN) }) {
-                Icon(Icons.Filled.Close, "Hide BBS", tint = SdColors.toolbarText)
             }
         }
-        if (state == BbsPanelState.EXPANDED) {
-            Column(Modifier.height(height)) { BbsTable(sd) }
-        }
-    }
-}
-
-@Composable
-private fun SummaryText(s: BbsSummary, modifier: Modifier) {
-    val dist = s.weightByDiameter.entries.sortedBy { it.key }
-        .joinToString("  ") { "T${it.key}: ${"%.1f".format(it.value)}" }
-    Row(modifier.horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            "${s.rows} rows · ${s.totalQuantity} bars · ${"%.2f".format(s.totalLengthM)} m · ",
-            color = SdColors.toolbarText, fontSize = 12.sp, maxLines = 1
-        )
-        Text("${"%.2f".format(s.totalWeight)} kg", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
-        if (dist.isNotEmpty()) Text("   $dist", color = SdColors.toolbarMuted, fontSize = 12.sp, maxLines = 1)
         if (s.incomplete > 0) Text(
-            "   ⚠ ${s.incomplete} incomplete (excluded)", color = Color(0xFFFFB74D), fontSize = 12.sp, maxLines = 1
+            "⚠ ${s.incomplete} row(s) have missing data and are not counted in the totals.",
+            color = SdColors.error, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp)
         )
     }
 }
 
 @Composable
-private fun BbsTable(sd: SdBarsViewModel) {
+private fun StatCard(label: String, value: String, unit: String, modifier: Modifier, strong: Boolean = false) {
+    Column(
+        modifier
+            .background(if (strong) SdColors.toolbar else Color.White, RoundedCornerShape(12.dp))
+            .border(1.dp, if (strong) SdColors.toolbar else SdColors.panelLine, RoundedCornerShape(12.dp))
+            .padding(10.dp)
+    ) {
+        Text(label, fontSize = 11.sp, color = if (strong) SdColors.toolbarMuted else SdColors.textMuted)
+        Row(verticalAlignment = Alignment.Bottom) {
+            Text(value, fontSize = 20.sp, fontWeight = FontWeight.Bold,
+                color = if (strong) Color.White else SdColors.text, fontFamily = FontFamily.Monospace, maxLines = 1)
+            Spacer(Modifier.width(4.dp))
+            Text(unit, fontSize = 11.sp, color = if (strong) SdColors.toolbarMuted else SdColors.textMuted, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun ColumnScope.BbsTable(sd: SdBarsViewModel, onShow: (String) -> Unit, onEdit: (String) -> Unit) {
     val rows by sd.visibleRows.collectAsStateWithLifecycle()
     val all by sd.rows.collectAsStateWithLifecycle()
     val q by sd.query.collectAsStateWithLifecycle()
@@ -163,7 +142,7 @@ private fun BbsTable(sd: SdBarsViewModel) {
 
     val hScroll = rememberScrollState()
     val tableWidth = COLS.fold(0.dp) { acc, c -> acc + c.width }
-    Column(Modifier.fillMaxSize().horizontalScroll(hScroll)) {
+    Column(Modifier.weight(1f).fillMaxWidth().horizontalScroll(hScroll)) {
         // رأس الجدول — الضغط بيرتّب
         Row(Modifier.width(tableWidth).background(SdColors.toolbar)) {
             COLS.forEach { c ->
@@ -197,7 +176,8 @@ private fun BbsTable(sd: SdBarsViewModel) {
             items(rows, key = { it.entityIds.joinToString(",") }) { r ->
                 val selected = selection != null && selection in r.entityIds
                 BbsRowView(r, selected,
-                    onClick = { sd.focusEntity(r.entityIds.first()) },
+                    onClick = { onShow(r.entityIds.first()) },
+                    onEdit = { onEdit(r.entityIds.first()) },
                     onDelete = { sd.deleteEntities(r.entityIds.toSet()) })
             }
         }
@@ -205,7 +185,7 @@ private fun BbsTable(sd: SdBarsViewModel) {
 }
 
 @Composable
-private fun BbsRowView(r: BbsRow, selected: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun BbsRowView(r: BbsRow, selected: Boolean, onClick: () -> Unit, onEdit: () -> Unit, onDelete: () -> Unit) {
     val bg = when {
         selected -> SdColors.rowSelected
         r.status == CutStatus.INCOMPLETE -> Color(0xFFFFEBEE)
@@ -216,12 +196,12 @@ private fun BbsRowView(r: BbsRow, selected: Boolean, onClick: () -> Unit, onDele
         Modifier.background(bg).clickable(onClick = onClick).heightIn(min = 44.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        fun f2(v: Double?) = v?.let { "%.2f".format(it) } ?: "—"
+        fun f2(v: Double?) = v?.let { fx(it, 2) } ?: "—"
         val cells = listOf(
             r.no.toString(), r.mark, "${r.shape.code} ${r.shape.label}", "T${r.diameter}", r.dimensions,
             r.quantity.toString(),
             r.cuttingLength?.let { SdCutting.fmt(it) } ?: "MISSING",
-            f2(r.totalLengthM), "%.3f".format(r.unitWeight), f2(r.totalWeight)
+            f2(r.totalLengthM), fx(r.unitWeight, 3), f2(r.totalWeight)
         )
         cells.forEachIndexed { i, t ->
             val missing = i == 6 && r.cuttingLength == null
@@ -238,6 +218,9 @@ private fun BbsRowView(r: BbsRow, selected: Boolean, onClick: () -> Unit, onDele
                 },
                 maxLines = 2, overflow = TextOverflow.Ellipsis
             )
+        }
+        IconButton(onClick = onEdit, modifier = Modifier.width(COLS.last().width)) {
+            Icon(Icons.Filled.Edit, "Edit bar", tint = SdColors.toolActive, modifier = Modifier.size(18.dp))
         }
         IconButton(onClick = onDelete, modifier = Modifier.width(COLS.last().width)) {
             Icon(Icons.Filled.Delete, "Delete row", tint = SdColors.textMuted, modifier = Modifier.size(18.dp))
