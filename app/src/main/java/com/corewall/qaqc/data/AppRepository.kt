@@ -521,7 +521,10 @@ class AppRepository(context: Context) {
         val pdfMeasurements: List<PdfMeasurementEntity> = emptyList(),
         val pdfScales: List<PdfScaleEntity> = emptyList(),
         val noteLabels: List<NoteLabelEntity> = emptyList(),
-        val noteLabelLinks: List<NoteLabelLinkEntity> = emptyList()
+        val noteLabelLinks: List<NoteLabelLinkEntity> = emptyList(),
+        // SD Bars: الرسومات ولقطات إصداراتها. مستقلة عن الأدوار.
+        val sdDrawings: List<com.corewall.qaqc.sdbars.data.SdDrawingEntity> = emptyList(),
+        val sdRevisions: List<com.corewall.qaqc.sdbars.data.SdRevisionEntity> = emptyList()
     )
 
     suspend fun exportBackupJson(): String = json.encodeToString(
@@ -545,7 +548,9 @@ class AppRepository(context: Context) {
             pdfMeasurements = db.pdfMeasurementDao().getAll(),
             pdfScales = db.pdfScaleDao().getAll(),
             noteLabels = db.noteLabelDao().getAll(),
-            noteLabelLinks = db.noteLabelLinkDao().getAll()
+            noteLabelLinks = db.noteLabelLinkDao().getAll(),
+            sdDrawings = db.sdBarsDao().drawings(),
+            sdRevisions = db.sdBarsDao().allRevisions()
         )
     )
 
@@ -571,6 +576,16 @@ class AppRepository(context: Context) {
         db.pdfScaleDao().upsertAll(backup.pdfScales)
         db.noteLabelDao().upsertAll(backup.noteLabels)
         db.noteLabelLinkDao().linkAll(backup.noteLabelLinks)
+        // الرسمة بتاخد رقم جديد، وإصداراتها بتتنقل معاها. رسمة موجودة بنفس
+        // الرقم ووقت الإنشاء مابتتكرّرش لو النسخة اتستوردت مرتين.
+        val sdDao = db.sdBarsDao()
+        val existing = sdDao.drawings().map { it.number to it.createdAt }.toSet()
+        backup.sdDrawings.filter { (it.number to it.createdAt) !in existing }.forEach { d ->
+            val newId = sdDao.upsert(d.copy(id = 0))
+            backup.sdRevisions.filter { it.drawingId == d.id }.forEach { r ->
+                sdDao.insertRevision(r.copy(id = 0, drawingId = newId))
+            }
+        }
         "تم استيراد ${backup.names.size} اسم و${backup.inspections.size} حالة فحص " +
             "و${backup.comments.size} كومنت و${backup.barCounts.size} صف عدّ و${backup.tasks.size} مهمة " +
             "و${backup.sitePhotos.size} صورة موقع و${backup.prompts.size} برومبت " +

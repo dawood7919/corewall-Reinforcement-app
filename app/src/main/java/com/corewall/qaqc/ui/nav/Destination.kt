@@ -263,6 +263,16 @@ sealed interface Dest {
         override val fullScreen = true
     }
 
+    /**
+     * SD Bars — رسم تفصيلي للتسليح وجدول BBS. مستقل تماماً عن الأدوار
+     * وعن MainViewModel (ليه ViewModel وجداول خاصة بيه). شاشة كاملة لأن
+     * اللوحة محتاجة كل المساحة.
+     */
+    data object SdBars : Dest {
+        override val title = "SD Bars"
+        override val fullScreen = true
+    }
+
     @Immutable
     data class AttendanceFile(val id: Long) : Dest {
         override val title = "كشف الحضور"
@@ -305,7 +315,7 @@ object NavGraph {
         Dest.FloorKnowledge, Dest.ProjectKnowledge, Dest.DocumentGen, Dest.AiSettings,
         Dest.Prompts, Dest.ScheduleImport,
         Dest.Notifications, Dest.Settings, Dest.Sync, Dest.About,
-        Dest.NoteEditor, Dest.Takeoff
+        Dest.NoteEditor, Dest.Takeoff, Dest.SdBars
     )
 
     /**
@@ -315,6 +325,8 @@ object NavGraph {
      */
     val entryPoints: Map<Dest, List<Dest>> = mapOf(
         Dest.Takeoff to listOf(Dest.Data),
+        // من الدرج — متاح من أي شاشة؛ Today هو الجذر اللي بيفتح عليه التطبيق.
+        Dest.SdBars to listOf(Dest.Today),
         Dest.PourReadiness to listOf(Dest.Today, Dest.Checks),
         Dest.Gaps to listOf(Dest.Checks),
         Dest.CountingReport to listOf(Dest.Checks),

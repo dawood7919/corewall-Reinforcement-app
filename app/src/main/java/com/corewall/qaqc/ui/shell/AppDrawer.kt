@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Apartment
+import androidx.compose.material.icons.filled.Architecture
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Groups
@@ -130,6 +131,14 @@ fun AppDrawer(vm: MainViewModel, onNavigate: () -> Unit) {
                 Icons.Filled.Straighten, "حصر الكميات",
                 "أقسام مستقلة · ارفع PDF وابدأ تحصر"
             ) { vm.openTakeoff(); onNavigate() }
+        }
+
+        item(key = "sdbars-header") { CwSectionHeader("SD Bars") }
+        item(key = "sdbars") {
+            DrawerRow(
+                Icons.Filled.Architecture, "SD Bars",
+                "رسم تفصيلي للتسليح · جدول BBS تلقائي · PDF وExcel"
+            ) { vm.openSdBars(); onNavigate() }
         }
 
         item(key = "project-header") { CwSectionHeader("المشروع") }

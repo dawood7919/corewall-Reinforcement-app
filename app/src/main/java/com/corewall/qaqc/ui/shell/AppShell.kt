@@ -81,6 +81,7 @@ import com.corewall.qaqc.ui.appscreens.SitePhotosScreen
 import com.corewall.qaqc.ui.appscreens.SyncScreen
 import com.corewall.qaqc.ui.attention.AttentionScreen
 import com.corewall.qaqc.ui.cad.CadViewerScreen
+import com.corewall.qaqc.sdbars.ui.SdBarsScreen
 import com.corewall.qaqc.ui.checks.ChecksScreen
 import com.corewall.qaqc.ui.counting.CountingReportScreen
 import com.corewall.qaqc.ui.dataroom.DataScreen
@@ -367,6 +368,7 @@ private fun Destination(vm: MainViewModel, dest: Dest, modifier: Modifier) {
 
         // المحرّر بيترسم في [AppShell] فوق الهيكل كله.
         Dest.NoteEditor -> Box(modifier.fillMaxSize())
+        Dest.SdBars -> SdBarsScreen(onClose = { vm.back() }, modifier = modifier)
     }
 }
 

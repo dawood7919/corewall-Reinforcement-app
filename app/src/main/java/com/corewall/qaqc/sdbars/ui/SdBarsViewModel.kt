@@ -1,0 +1,555 @@
+package com.corewall.qaqc.sdbars.ui
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.corewall.qaqc.CoreWallApp
+import com.corewall.qaqc.data.db.AppDatabase
+import com.corewall.qaqc.sdbars.data.SdDrawingEntity
+import com.corewall.qaqc.sdbars.data.SdRevisionEntity
+import com.corewall.qaqc.sdbars.engine.*
+import com.corewall.qaqc.sdbars.export.SdPdfExporter
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+import java.io.File
+
+enum class SdTool(val label: String) {
+    SELECT("Select"), PEN("Pen"), LINE("Line"), POLYLINE("Polyline"), RECT("Rectangle"),
+    ARC("Arc"), CIRCLE("Circle"), DIMENSION("Dimension"), TEXT("Text"), ARROW("Arrow"),
+    ERASER("Eraser"), PAN("Pan")
+}
+
+/** تخطيطات مساحة الشغل (A–D في المواصفة). */
+enum class SdLayout(val label: String, val properties: Boolean, val bbs: Boolean) {
+    CAD_ONLY("CAD only", false, false),
+    CAD_PROPERTIES("CAD + Properties", true, false),
+    CAD_BBS("CAD + BBS", false, true),
+    FULL("Full workspace", true, true)
+}
+
+/** بيانات اللوحة وقت إصدار مراجعة — بتترجع مع الرسمة. */
+@Serializable
+data class SdMetaSnapshot(
+    val project: String, val building: String, val floor: String, val element: String,
+    val number: String, val title: String, val revision: String, val drawingDate: String,
+    val engineer: String, val notes: String
+)
+
+/** طلبات بتفتح نافذة في الواجهة. */
+sealed interface SdRequest {
+    data class EditLeg(val entityId: String, val kind: SegKind, val index: Int, val value: Double) : SdRequest
+    data class EditDimension(val entityId: String, val value: Double) : SdRequest
+    data class AddText(val at: Pt) : SdRequest
+    data object Settings : SdRequest
+    data object ShapeLibrary : SdRequest
+}
+
+/**
+ * ViewModel مساحة SD Bars — مستقل تماماً عن `MainViewModel` والأدوار.
+ *
+ * الرسمة ([doc]) immutable؛ أي تعديل = رسمة جديدة + لقطة في التراجع +
+ * حفظ تلقائي بعد ثانية ونص من آخر تعديل. الـBBS ([rows]) **مشتق** من
+ * الرسمة، فمستحيل يتأخر عنها.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val dao = AppDatabase.get(app).sdBarsDao()
+    private val files = (app as CoreWallApp).filesManager
+    private val history = SdHistory()
+
+    val drawings: StateFlow<List<SdDrawingEntity>> = dao.observeDrawings()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _meta = MutableStateFlow<SdDrawingEntity?>(null)
+    val meta: StateFlow<SdDrawingEntity?> = _meta.asStateFlow()
+
+    private val _doc = MutableStateFlow(SdDocument())
+    val doc: StateFlow<SdDocument> = _doc.asStateFlow()
+
+    val rows: StateFlow<List<BbsRow>> = combine(_doc, _meta) { d, m -> SdBbs.rows(d, m?.element ?: "") }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _query = MutableStateFlow(BbsQuery())
+    val query: StateFlow<BbsQuery> = _query.asStateFlow()
+
+    val visibleRows: StateFlow<List<BbsRow>> = combine(rows, _query) { r, q -> SdBbs.apply(r, q) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    val summary: StateFlow<BbsSummary> = rows.map { SdBbs.summary(it) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, SdBbs.summary(emptyList()))
+
+    val revisions: StateFlow<List<SdRevisionEntity>> = _meta
+        .map { it?.id ?: 0L }
+        .flatMapLatest { id -> if (id == 0L) flowOf(emptyList()) else dao.observeRevisions(id) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
+
+    private val _selection = MutableStateFlow<String?>(null)
+    val selection: StateFlow<String?> = _selection.asStateFlow()
+
+    private val _tool = MutableStateFlow(SdTool.SELECT)
+    val tool: StateFlow<SdTool> = _tool.asStateFlow()
+
+    private val _grid = MutableStateFlow(true)
+    val grid: StateFlow<Boolean> = _grid.asStateFlow()
+
+    private val _snap = MutableStateFlow(true)
+    val snap: StateFlow<Boolean> = _snap.asStateFlow()
+
+    private val _layout = MutableStateFlow(SdLayout.FULL)
+    val layout: StateFlow<SdLayout> = _layout.asStateFlow()
+
+    private val _dirty = MutableStateFlow(false)
+    val dirty: StateFlow<Boolean> = _dirty.asStateFlow()
+
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+    private val _canRedo = MutableStateFlow(false)
+    val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private val _message = MutableStateFlow<String?>(null)
+    val message: StateFlow<String?> = _message.asStateFlow()
+    fun clearMessage() { _message.value = null }
+    fun toast(text: String) { _message.value = text }
+
+    private val _request = MutableStateFlow<SdRequest?>(null)
+    val request: StateFlow<SdRequest?> = _request.asStateFlow()
+    fun request(r: SdRequest?) { _request.value = r }
+
+    /** طلب "روح للكائن ده" من الجدول — اللوحة بتنفّذه وبتمسحه. */
+    private val _focus = MutableStateFlow<String?>(null)
+    val focus: StateFlow<String?> = _focus.asStateFlow()
+    fun consumeFocus() { _focus.value = null }
+
+    private val _fitRequest = MutableStateFlow(0)
+    val fitRequest: StateFlow<Int> = _fitRequest.asStateFlow()
+    fun requestFit() { _fitRequest.value++ }
+
+    private val saveMutex = Mutex()
+    private var autosaveJob: Job? = null
+    private var lastEditKey: String? = null
+    private var lastEditAt = 0L
+
+    init {
+        viewModelScope.launch {
+            val list = dao.drawings()
+            val first = list.firstOrNull()
+            if (first != null) load(first) else createDrawing(defaultMeta(list.size))
+        }
+    }
+
+    // ═══════════════════════════════════════ الأدوات والعرض
+
+    fun setTool(t: SdTool) { _tool.value = t }
+    fun toggleGrid() { _grid.value = !_grid.value }
+    fun toggleSnap() { _snap.value = !_snap.value }
+    fun setLayout(l: SdLayout) { _layout.value = l }
+    fun select(id: String?) { _selection.value = id }
+    fun focusEntity(id: String) { _selection.value = id; _focus.value = id }
+    fun setQuery(transform: (BbsQuery) -> BbsQuery) { _query.value = transform(_query.value) }
+
+    // ═══════════════════════════════════════ التعديل والتراجع
+
+    /**
+     * تعديل الرسمة. [coalesceKey]: تعديلات متتالية بنفس المفتاح خلال ثانيتين
+     * (كتابة رقم حرف بحرف) بتبقى خطوة تراجع واحدة.
+     */
+    fun edit(coalesceKey: String? = null, transform: (SdDocument) -> SdDocument) {
+        val before = _doc.value
+        val after = transform(before)
+        if (after == before) return
+        val now = System.currentTimeMillis()
+        val merge = coalesceKey != null && coalesceKey == lastEditKey && now - lastEditAt < 2000
+        if (!merge) history.record(before)
+        lastEditKey = coalesceKey
+        lastEditAt = now
+        apply(after)
+    }
+
+    /** بداية سحب: لقطة تراجع واحدة للسحبة كلها. */
+    fun checkpoint() {
+        history.record(_doc.value)
+        lastEditKey = null
+        syncHistory()
+    }
+
+    /** تحديث أثناء السحب من غير لقطات جديدة. */
+    fun live(transform: (SdDocument) -> SdDocument) = apply(transform(_doc.value))
+
+    private fun apply(d: SdDocument) {
+        _doc.value = d
+        if (_selection.value != null && d.byId(_selection.value!!) == null) _selection.value = null
+        syncHistory()
+        markDirty()
+    }
+
+    fun undo() { history.undo(_doc.value)?.let { lastEditKey = null; apply(it) } }
+    fun redo() { history.redo(_doc.value)?.let { lastEditKey = null; apply(it) } }
+
+    private fun syncHistory() {
+        _canUndo.value = history.canUndo
+        _canRedo.value = history.canRedo
+    }
+
+    fun addEntity(e: SdEntity, select: Boolean = true) {
+        edit { it.add(e) }
+        if (select) _selection.value = e.id
+    }
+
+    fun deleteEntities(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        edit { it.remove(ids) }
+    }
+
+    fun deleteSelected() { _selection.value?.let { deleteEntities(setOf(it)) } }
+
+    fun duplicateSelected() {
+        val id = _selection.value ?: return
+        val e = _doc.value.byId(id) ?: return
+        val shift = Pt(200.0, -200.0)
+        val copy = when (val moved = SdTransform.move(e, shift)) {
+            is SdBarEntity -> moved.copy(id = SdIds.next("b"), bar = moved.bar.copy(mark = _doc.value.nextMark()))
+            is SdLine -> moved.copy(id = SdIds.next())
+            is SdPolyline -> moved.copy(id = SdIds.next())
+            is SdRect -> moved.copy(id = SdIds.next())
+            is SdCircle -> moved.copy(id = SdIds.next())
+            is SdArc -> moved.copy(id = SdIds.next())
+            is SdFreehand -> moved.copy(id = SdIds.next())
+            is SdText -> moved.copy(id = SdIds.next())
+            is SdArrow -> moved.copy(id = SdIds.next())
+            is SdDimension -> moved.copy(id = SdIds.next(), targetId = null)
+        }
+        addEntity(copy)
+    }
+
+    fun updateEntity(id: String, coalesceKey: String? = null, transform: (SdEntity) -> SdEntity) {
+        edit(coalesceKey) { d -> d.byId(id)?.let { d.replace(transform(it)) } ?: d }
+    }
+
+    fun updateBar(id: String, coalesceKey: String? = null, transform: (SdBar) -> SdBar) {
+        updateEntity(id, coalesceKey) { e -> if (e is SdBarEntity) e.copy(bar = transform(e.bar)) else e }
+    }
+
+    fun setStandard(s: SdStandard) = edit { it.copy(standard = s) }
+
+    /** سيخ جديد من المكتبة في منتصف الشاشة. */
+    fun addBar(bar: SdBar) {
+        val e = SdBarEntity(SdIds.next("b"), bar)
+        addEntity(e)
+        _focus.value = e.id
+    }
+
+    /**
+     * رسم يدوي ← سيخ تسليح. الكائن الأصلي بيتشال والسيخ بياخد مكانه بنفس
+     * الهندسة، وبيتحدد عشان المهندس يكتب الأبعاد الحقيقية على طول.
+     */
+    fun convertToBar(id: String, diameter: Int = 12, quantity: Int = 1) {
+        val d = _doc.value
+        val e = d.byId(id) ?: return
+        val mark = d.nextMark()
+        val bar: SdBar? = when (e) {
+            is SdLine -> SdShapes.fromPolyline(listOf(e.a, e.b), mark, diameter, quantity)
+            is SdPolyline -> SdShapes.fromPolyline(
+                if (e.closed) e.points + e.points.first() else e.points, mark, diameter, quantity
+            )
+            is SdFreehand -> SdShapes.fromPolyline(
+                SdTransform.simplify(e.points, 25.0), mark, diameter, quantity
+            )
+            is SdArc -> SdShapes.fromArc(e, mark, diameter, quantity)
+            is SdRect -> {
+                val w = kotlin.math.abs(e.b.x - e.a.x); val h = kotlin.math.abs(e.b.y - e.a.y)
+                SdShapes.create(BarShape.RECT_STIRRUP, mark, diameter, quantity,
+                    Pt(minOf(e.a.x, e.b.x), minOf(e.a.y, e.b.y))).let {
+                    SdShapes.setLeg(SdShapes.setLeg(it, 0, Math.round(w).toDouble()), 1, Math.round(h).toDouble())
+                }
+            }
+            is SdCircle -> SdShapes.create(BarShape.CIRCULAR, mark, diameter, quantity, e.c)
+                .copy(circleDiameter = Math.round(e.r * 2).toDouble())
+            else -> null
+        }
+        if (bar == null) {
+            _message.value = "This object can't become a bar"
+            return
+        }
+        val element = _meta.value?.element ?: ""
+        val be = SdBarEntity(SdIds.next("b"), bar.copy(element = element))
+        edit { it.copy(entities = it.entities.map { x -> if (x.id == id) be else x }) }
+        _selection.value = be.id
+    }
+
+    /** تعديل رقم بُعد من على اللوحة. */
+    fun applyLegEdit(req: SdRequest.EditLeg, value: Double) {
+        if (value <= 0) return
+        updateBar(req.entityId) { b ->
+            when (req.kind) {
+                SegKind.LEG -> SdShapes.setLeg(b, req.index, value)
+                SegKind.START_HOOK -> b.copy(startHook = b.startHook?.copy(length = value))
+                SegKind.END_HOOK -> b.copy(endHook = b.endHook?.copy(length = value))
+                SegKind.DIAMETER -> b.copy(circleDiameter = value)
+            }
+        }
+    }
+
+    fun applyDimensionEdit(id: String, value: Double) {
+        val dim = _doc.value.byId(id) as? SdDimension ?: return
+        edit { SdTransform.setDimensionValue(it, dim, value) }
+    }
+
+    // ═══════════════════════════════════════ اللوحات (Drawings)
+
+    private fun today(): String = java.time.LocalDate.now().toString()
+
+    private fun defaultMeta(count: Int) = SdDrawingEntity(
+        number = "SD-" + (count + 1).toString().padStart(3, '0'),
+        title = "Reinforcement shop drawing",
+        revision = "0",
+        drawingDate = today(),
+        createdAt = System.currentTimeMillis(),
+        updatedAt = System.currentTimeMillis()
+    )
+
+    fun newDrawingTemplate(): SdDrawingEntity {
+        val cur = _meta.value
+        return defaultMeta(drawings.value.size).copy(
+            project = cur?.project ?: "", building = cur?.building ?: "",
+            floor = cur?.floor ?: "", engineer = cur?.engineer ?: ""
+        )
+    }
+
+    private fun load(d: SdDrawingEntity) {
+        val parsed = SdJson.decode(d.documentJson)
+        if (parsed == null) {
+            // ملف تالف: مانكتبش فوقه بحاجة فاضية — بنفتحه للقراية بس كرسمة
+            // فاضية، والحفظ التلقائي مش هيشتغل لحد أول تعديل حقيقي.
+            _message.value = "Drawing ${d.number} could not be read; it was not overwritten."
+        }
+        _meta.value = d
+        _doc.value = parsed ?: SdDocument()
+        history.clear()
+        syncHistory()
+        _selection.value = null
+        _dirty.value = false
+        _fitRequest.value++
+    }
+
+    fun createDrawing(meta: SdDrawingEntity, doc: SdDocument = SdDocument()) {
+        viewModelScope.launch {
+            saveNow()
+            val now = System.currentTimeMillis()
+            val m = meta.copy(id = 0, documentJson = SdJson.encode(doc), createdAt = now, updatedAt = now)
+            val id = dao.upsert(m)
+            load(m.copy(id = id))
+        }
+    }
+
+    fun openDrawing(id: Long) {
+        if (id == _meta.value?.id) return
+        viewModelScope.launch {
+            saveNow()
+            dao.drawing(id)?.let(::load)
+        }
+    }
+
+    fun updateMeta(m: SdDrawingEntity) {
+        _meta.value = m
+        markDirty()
+    }
+
+    /** حفظ باسم: نسخة جديدة بالرقم والعنوان الجديدين، والشغل بيكمّل عليها. */
+    fun saveAs(number: String, title: String) {
+        val cur = _meta.value ?: return
+        createDrawing(cur.copy(number = number, title = title, revision = "0", drawingDate = today()), _doc.value)
+    }
+
+    fun duplicateDrawing(id: Long) {
+        viewModelScope.launch {
+            saveNow()
+            val d = dao.drawing(id) ?: return@launch
+            val now = System.currentTimeMillis()
+            dao.upsert(d.copy(id = 0, number = d.number + "-COPY", createdAt = now, updatedAt = now))
+            _message.value = "Duplicated ${d.number}"
+        }
+    }
+
+    fun renameDrawing(id: Long, number: String, title: String) {
+        if (id == _meta.value?.id) {
+            updateMeta(_meta.value!!.copy(number = number, title = title))
+            return
+        }
+        viewModelScope.launch {
+            dao.drawing(id)?.let { dao.upsert(it.copy(number = number, title = title, updatedAt = System.currentTimeMillis())) }
+        }
+    }
+
+    fun deleteDrawing(id: Long) {
+        viewModelScope.launch {
+            dao.deleteDrawing(id)
+            dao.deleteRevisions(id)
+            if (id == _meta.value?.id) {
+                autosaveJob?.cancel()
+                _dirty.value = false
+                val next = dao.drawings().firstOrNull()
+                if (next != null) load(next) else createDrawing(defaultMeta(0))
+            }
+        }
+    }
+
+    /**
+     * إصدار مراجعة: لقطة من الرسمة الحالية ببياناتها تتحفظ، ورقم المراجعة
+     * بيتغيّر. اللقطة مابتتعدّلش بعد كده.
+     */
+    fun issueRevision(revision: String, note: String) {
+        val m = _meta.value ?: return
+        val updated = m.copy(revision = revision, drawingDate = today())
+        _meta.value = updated
+        viewModelScope.launch {
+            saveNow()
+            dao.insertRevision(
+                SdRevisionEntity(
+                    drawingId = updated.id, revision = revision, note = note,
+                    documentJson = SdJson.encode(_doc.value),
+                    metaJson = metaJson.encodeToString(SdMetaSnapshot.serializer(), snapshotOf(updated)),
+                    createdAt = System.currentTimeMillis()
+                )
+            )
+            _message.value = "Revision $revision issued"
+        }
+    }
+
+    /** رجوع لمراجعة قديمة — قابل للتراجع زي أي تعديل. */
+    fun restoreRevision(r: SdRevisionEntity) {
+        val d = SdJson.decode(r.documentJson) ?: run { _message.value = "Revision data is unreadable"; return }
+        edit { d }
+        _message.value = "Restored revision ${r.revision} (undo to go back)"
+        _fitRequest.value++
+    }
+
+    private val metaJson = Json { ignoreUnknownKeys = true }
+
+    private fun snapshotOf(m: SdDrawingEntity) = SdMetaSnapshot(
+        m.project, m.building, m.floor, m.element, m.number, m.title, m.revision,
+        m.drawingDate, m.engineer, m.notes
+    )
+
+    // ═══════════════════════════════════════ الحفظ
+
+    private fun markDirty() {
+        _dirty.value = true
+        autosaveJob?.cancel()
+        autosaveJob = viewModelScope.launch {
+            delay(1500)
+            saveNow()
+        }
+    }
+
+    suspend fun saveNow() {
+        val m = _meta.value ?: return
+        if (!_dirty.value) return
+        saveMutex.withLock {
+            val now = System.currentTimeMillis()
+            val json = withContext(Dispatchers.Default) { SdJson.encode(_doc.value) }
+            val saved = m.copy(documentJson = json, updatedAt = now)
+            withContext(Dispatchers.IO) { dao.upsert(saved) }
+            if (_meta.value?.id == m.id) _meta.value = saved
+            _dirty.value = false
+        }
+    }
+
+    fun save() {
+        viewModelScope.launch { saveNow(); _message.value = "Saved" }
+    }
+
+    /**
+     * الخروج من الشاشة أو إغلاق التطبيق: الحفظ بيكمّل في نطاق عايش مع
+     * العملية، مش مع الـViewModel — مايتلغيش في نص الكتابة.
+     */
+    fun flush() {
+        if (!_dirty.value) return
+        autosaveJob?.cancel()
+        ProcessScope.launch { saveNow() }
+    }
+
+    override fun onCleared() {
+        flush()
+        super.onCleared()
+    }
+
+    // ═══════════════════════════════════════ التصدير
+
+    private fun exportDir(): File =
+        File(getApplication<Application>().filesDir, "sd-bars/exports").apply { mkdirs() }
+
+    private fun safeName(s: String) = s.replace(Regex("[^A-Za-z0-9._-]+"), "_").ifBlank { "drawing" }
+
+    fun exportPdf(spec: SheetSpec, onDone: (SdPdfExporter.Result?) -> Unit) {
+        val m = _meta.value ?: return
+        val d = _doc.value
+        val r = rows.value
+        val revs = revisions.value
+        viewModelScope.launch {
+            saveNow()
+            val res = withContext(Dispatchers.Default) {
+                runCatching {
+                    val f = File(exportDir(), "${safeName(m.number)}-rev${safeName(m.revision)}.pdf")
+                    SdPdfExporter.export(d, m, r, revs, spec, f)
+                }
+            }
+            res.onFailure { _message.value = "PDF failed: ${it.message ?: it::class.java.simpleName}" }
+            onDone(res.getOrNull())
+        }
+    }
+
+    fun exportExcel(onDone: (File?) -> Unit) {
+        val m = _meta.value ?: return
+        val r = rows.value
+        viewModelScope.launch {
+            saveNow()
+            val res = withContext(Dispatchers.IO) {
+                runCatching {
+                    val f = File(exportDir(), "${safeName(m.number)}-BBS.xlsx")
+                    f.outputStream().use {
+                        SdXlsx.write(
+                            r, SdXlsx.Meta(
+                                m.project, m.building, m.floor, m.element, m.number,
+                                m.revision, m.drawingDate, m.engineer
+                            ), it
+                        )
+                    }
+                    f
+                }
+            }
+            res.onFailure { _message.value = "Excel failed: ${it.message ?: it::class.java.simpleName}" }
+            onDone(res.getOrNull())
+        }
+    }
+
+    fun share(file: File) {
+        files.shareChecked(file)?.let { _message.value = "Share failed: $it" }
+    }
+
+    companion object {
+        /** نطاق بيعيش مع العملية — للحفظ الأخير بس. */
+        private val ProcessScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
+}

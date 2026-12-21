@@ -410,6 +410,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val takeoff: TakeoffStore by lazy { TakeoffStore(appContext, viewModelScope) }
 
     fun openTakeoff() = navigator.push(Dest.Takeoff)
+    /** SD Bars — مساحة رسم التسليح المستقلة (ليها ViewModel خاص بيها). */
+    fun openSdBars() = navigator.push(Dest.SdBars)
     fun openTakeoffProject(id: Long, name: String) =
         navigator.push(Dest.TakeoffProject(id, name))
     fun openTakeoffEditor(drawingId: Long, path: String, name: String) =

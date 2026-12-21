@@ -6,6 +6,9 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
+import com.corewall.qaqc.sdbars.data.SdBarsDao
+import com.corewall.qaqc.sdbars.data.SdDrawingEntity
+import com.corewall.qaqc.sdbars.data.SdRevisionEntity
 
 @Database(
     entities = [
@@ -56,9 +59,11 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         WirEntity::class,
         WirItemEntity::class,
         AttendanceRosterEntity::class,
-        AttendanceMarkEntity::class
+        AttendanceMarkEntity::class,
+        SdDrawingEntity::class,
+        SdRevisionEntity::class
     ],
-    version = 30,
+    version = 31,
     // بيتصدّر لـ`app/schemas` عشان الفحص الآلي في الـCI يقدر يقراه.
     exportSchema = true
 )
@@ -96,6 +101,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun noteLabelLinkDao(): NoteLabelLinkDao
     abstract fun wirDao(): WirDao
     abstract fun attendanceSheetDao(): AttendanceSheetDao
+    abstract fun sdBarsDao(): SdBarsDao
 
     companion object {
         private val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -702,6 +708,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * SD Bars: رسومات التسليح وجدول الثني. جداول جديدة بس — مفيش أي
+         * تعديل على بيانات موجودة. الجمل مطابقة لتوليد Room حرف بحرف.
+         */
+        private val MIGRATION_30_31 = object : Migration(30, 31) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sd_drawings` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`project` TEXT NOT NULL, `building` TEXT NOT NULL, " +
+                        "`floor` TEXT NOT NULL, `element` TEXT NOT NULL, " +
+                        "`number` TEXT NOT NULL, `title` TEXT NOT NULL, " +
+                        "`revision` TEXT NOT NULL, `drawingDate` TEXT NOT NULL, " +
+                        "`engineer` TEXT NOT NULL, `notes` TEXT NOT NULL, " +
+                        "`documentJson` TEXT NOT NULL, " +
+                        "`createdAt` INTEGER NOT NULL, `updatedAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `sd_revisions` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, " +
+                        "`drawingId` INTEGER NOT NULL, `revision` TEXT NOT NULL, " +
+                        "`note` TEXT NOT NULL, `documentJson` TEXT NOT NULL, " +
+                        "`metaJson` TEXT NOT NULL, `createdAt` INTEGER NOT NULL)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_sd_revisions_drawingId` " +
+                        "ON `sd_revisions` (`drawingId`)"
+                )
+            }
+        }
+
         private val MIGRATION_28_29 = object : Migration(28, 29) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(
@@ -813,7 +850,7 @@ abstract class AppDatabase : RoomDatabase() {
                     MIGRATION_14_15, MIGRATION_15_16, MIGRATION_16_17,
                     MIGRATION_17_18, MIGRATION_18_19, MIGRATION_19_20, MIGRATION_20_21,
                     MIGRATION_21_22, MIGRATION_22_23, MIGRATION_23_24, MIGRATION_24_25, MIGRATION_25_26, MIGRATION_26_27,
-                    MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30
+                    MIGRATION_27_28, MIGRATION_28_29, MIGRATION_29_30, MIGRATION_30_31
                 ).build().also { instance = it }
             }
     }
