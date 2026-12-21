@@ -60,6 +60,10 @@ fun SdBbsPanel(
 ) {
     val summary by sd.summary.collectAsStateWithLifecycle()
     val density = LocalDensity.current
+    // المقبض بيقرا القيم الحالية — مش اللي كانت وقت بدء الإيماءة.
+    val curHeight by rememberUpdatedState(height)
+    val curState by rememberUpdatedState(state)
+    val curOnHeight by rememberUpdatedState(onHeight)
     Column(modifier.fillMaxWidth().background(Color.White)) {
         // المقبض + شريط الإجماليات (ظاهر دايماً طالما اللوحة مش مخفية)
         Row(
@@ -69,9 +73,9 @@ fun SdBbsPanel(
                 .pointerInput(maxHeight) {
                     detectVerticalDragGestures { change, dy ->
                         change.consume()
-                        if (state == BbsPanelState.EXPANDED) {
-                            val nh = (height - with(density) { dy.toDp() }).coerceIn(120.dp, maxHeight)
-                            onHeight(nh)
+                        if (curState == BbsPanelState.EXPANDED) {
+                            val nh = (curHeight - with(density) { dy.toDp() }).coerceIn(120.dp, maxHeight)
+                            curOnHeight(nh)
                         }
                     }
                 }

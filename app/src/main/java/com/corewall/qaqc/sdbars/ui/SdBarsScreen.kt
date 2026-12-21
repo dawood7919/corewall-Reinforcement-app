@@ -130,7 +130,7 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
                     sd, wide, dirty,
                     onBack = { sd.flush(); onClose() },
                     onMeta = { dialog = "meta" },
-                    onMenu = { dialog = it },
+                    onMenu = { key -> if (key == "settings") sd.request(SdRequest.Settings) else dialog = key },
                     toolsOpen = toolsOpen,
                     onToggleTools = { toolsOpen = !toolsOpen },
                     onLayout = { l ->
@@ -228,7 +228,6 @@ fun SdBarsScreen(onClose: () -> Unit, modifier: Modifier = Modifier) {
         }
         "revisions" -> SdRevisionsDialog(sd) { dialog = null }
         "export" -> SdExportDialog(sd) { dialog = null }
-        "settings" -> { sd.request(SdRequest.Settings); dialog = null }
         else -> Unit
     }
 }
