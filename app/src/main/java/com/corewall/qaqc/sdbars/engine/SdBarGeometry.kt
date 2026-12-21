@@ -144,6 +144,61 @@ object SdBarGeometry {
         return BarPath(pts, segs)
     }
 
+    /**
+     * خط منتصف السيخ زي ما بيتصنع: كل ركن حاد بيتلف بنصف قطر خط المنتصف
+     * (r + d/2) — ده اللي بيدّي الرسم شكل السيخ الحقيقي زي Revit.
+     *
+     * الأركان الأصغر من [minTurnDeg] مابتتلفّش (دي نقاط تقسيم الأقواس).
+     * لو الضلع أقصر من اللفّتين اللي على طرفيه، اللفّة بتصغر بدل ما تعدّي.
+     */
+    fun filleted(points: List<Pt>, rc: Double, minTurnDeg: Double = 8.0, arcStepDeg: Double = 10.0): List<Pt> {
+        if (points.size < 3 || rc <= 0) return points
+        val out = mutableListOf(points.first())
+        for (i in 1 until points.size - 1) {
+            val p0 = points[i - 1]; val p = points[i]; val p1 = points[i + 1]
+            val vIn = p - p0; val vOut = p1 - p
+            val lIn = vIn.len(); val lOut = vOut.len()
+            if (lIn < 1e-9 || lOut < 1e-9) { out += p; continue }
+            val u1 = vIn * (1 / lIn); val u2 = vOut * (1 / lOut)
+            val cross = u1.x * u2.y - u1.y * u2.x
+            val dot = (u1.x * u2.x + u1.y * u2.y).coerceIn(-1.0, 1.0)
+            val turn = Math.toDegrees(kotlin.math.atan2(cross, dot))
+            val a = abs(turn)
+            if (a < minTurnDeg) { out += p; continue }
+            // ركن 180° (دبوس شعر) مالوش مماس محدد — بيترسم نص دايرة.
+            val half = Math.toRadians(minOf(a, 179.0) / 2)
+            var t = rc * kotlin.math.tan(half)
+            val limit = minOf(lIn, lOut) / 2
+            val r = if (t > limit) { t = limit; limit / kotlin.math.tan(half) } else rc
+            val start = p - u1 * t
+            val sign = if (turn >= 0) 1.0 else -1.0
+            val center = start + u1.perpLeft() * (r * sign)
+            val a0 = Math.toDegrees(kotlin.math.atan2(start.y - center.y, start.x - center.x))
+            val n = max(2, kotlin.math.ceil(a / arcStepDeg).toInt())
+            out += start
+            for (k in 1..n) out += center + dirOf(a0 + turn * k / n) * r
+        }
+        out += points.last()
+        return out
+    }
+
+    /** ركن ثني: مكانه، واتجاه "جوّه" الزاوية (لمكان رقمها)، وقيمة الثنية. */
+    data class BendMark(val index: Int, val at: Pt, val inside: Pt, val angle: Double)
+
+    fun bendMarks(bar: SdBar): List<BendMark> {
+        if (bar.shape == BarShape.CIRCULAR || bar.bends.isEmpty()) return emptyList()
+        val legs = path(bar).segs.filter { it.kind == SegKind.LEG }.sortedBy { it.index }
+        return bar.bends.indices.mapNotNull { i ->
+            val a = legs.getOrNull(i) ?: return@mapNotNull null
+            val b = legs.getOrNull(i + 1) ?: return@mapNotNull null
+            val back = (a.a - a.b).unit()
+            val fwd = (b.b - b.a).unit()
+            var inside = back + fwd
+            inside = if (inside.len() < 1e-6) back.perpLeft() else inside.unit()
+            BendMark(i, a.b, inside, bar.bends[i])
+        }
+    }
+
     private fun circle(bar: SdBar): BarPath {
         val d = bar.circleDiameter ?: 0.0
         val r = d / 2

@@ -405,4 +405,57 @@ class SdEngineTest {
         val placed = SdLabels.place(boxes, listOf(Pt(0.0, -1.0), Pt(0.0, -1.0)), 12.0)
         assertFalse(placed[0].overlaps(placed[1]))
     }
+
+    // ─────────────── رسم السيخ الحقيقي (لفّات الثني)
+
+    private fun polyLen(p: List<Pt>) = p.zipWithNext { a, b -> a.dist(b) }.sum()
+
+    @Test fun filletRoundsCornerWithCentrelineRadius() {
+        val pts = listOf(Pt(0.0, 0.0), Pt(1000.0, 0.0), Pt(1000.0, 600.0))
+        val rc = 30.0
+        val f = SdBarGeometry.filleted(pts, rc, arcStepDeg = 1.0)
+        assertEquals(pts.first(), f.first())
+        assertEquals(pts.last(), f.last())
+        // ركن 90°: الطول بيقل بـ 2rc − (π/2)rc.
+        val expected = 1600.0 - (2 * rc - PI / 2 * rc)
+        assertEquals(expected, polyLen(f), 0.5)
+        // مفيش نقطة بتعدّي الركن الحاد.
+        assertTrue(f.all { it.x <= 1000.0 + 1e-6 && it.y >= -1e-6 })
+    }
+
+    @Test fun filletShrinksOnShortLegs() {
+        val pts = listOf(Pt(0.0, 0.0), Pt(40.0, 0.0), Pt(40.0, 40.0), Pt(0.0, 40.0))
+        val f = SdBarGeometry.filleted(pts, 100.0)
+        assertEquals(pts.first(), f.first())
+        assertEquals(pts.last(), f.last())
+        assertTrue(f.all { it.x in -1e-6..40.0 + 1e-6 && it.y in -1e-6..40.0 + 1e-6 })
+    }
+
+    @Test fun filletLeavesStraightAndArcSamplesAlone() {
+        val pts = listOf(Pt(0.0, 0.0), Pt(500.0, 0.0), Pt(1000.0, 0.0))
+        assertEquals(pts, SdBarGeometry.filleted(pts, 50.0))
+    }
+
+    @Test fun bendMarksSitAtCornersPointingInside() {
+        val bar = SdBar(mark = "B01", diameter = 12, shape = BarShape.L_SHAPE, quantity = 1,
+            legs = listOf(Leg(1000.0), Leg(600.0)), bends = listOf(90.0))
+        val m = SdBarGeometry.bendMarks(bar)
+        assertEquals(1, m.size)
+        assertEquals(1000.0, m[0].at.x, 1e-6)
+        assertEquals(0.0, m[0].at.y, 1e-6)
+        // جوّه الزاوية: لورا على X ولفوق على Y.
+        assertTrue(m[0].inside.x < 0 && m[0].inside.y > 0)
+        assertEquals(90.0, m[0].angle, 1e-9)
+    }
+
+    @Test fun drawnPointsBecomeBarWithRealLengthsAndAngles() {
+        val bar = SdShapes.fromPolyline(listOf(Pt(0.0, 0.0), Pt(1000.0, 0.0), Pt(1000.0, 500.0)), "B01", 16, 1)!!
+        assertEquals(listOf(1000.0, 500.0), bar.legs.map { it.length })
+        assertEquals(listOf(90.0), bar.bends)
+        // تعديل الطول والزاوية بيغيّر الشكل.
+        val edited = SdShapes.setBend(SdShapes.setLeg(bar, 1, 800.0), 0, 135.0)
+        val end = SdBarGeometry.path(edited).points.last()
+        assertEquals(1000.0 + 800.0 * kotlin.math.cos(Math.toRadians(135.0)), end.x, 1e-6)
+        assertEquals(800.0 * kotlin.math.sin(Math.toRadians(135.0)), end.y, 1e-6)
+    }
 }

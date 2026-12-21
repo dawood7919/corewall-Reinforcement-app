@@ -25,6 +25,10 @@ object SdColors {
 
     val object_ = Color(0xFF263238)
     val bar = Color(0xFF0B3D91)
+    val steelDark = Color(0xFF2B3640)
+    val steelMid = Color(0xFF6F808F)
+    val steelLight = Color(0xFFD3DCE4)
+    val angle = Color(0xFF6A1B9A)
     val barTag = Color(0xFF0B3D91)
     val dim = Color(0xFF455A64)
     val dimText = Color(0xFF0D47A1)

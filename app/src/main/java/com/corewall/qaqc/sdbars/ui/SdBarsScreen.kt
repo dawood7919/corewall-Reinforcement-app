@@ -44,7 +44,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.corewall.qaqc.sdbars.engine.*
 
 /** رسومات صغيرة للأدوات اللي مالهاش أيقونة Material مناسبة. */
-private enum class Glyph { LINE, ARC, ZOOM_IN, ZOOM_OUT }
+private enum class Glyph { BAR, LINE, ARC, ZOOM_IN, ZOOM_OUT }
 
 private sealed interface ToolIcon {
     data class Vec(val v: ImageVector) : ToolIcon
@@ -163,6 +163,10 @@ private fun Workspace(onClose: () -> Unit, modifier: Modifier) {
             SdValueDialog("$name — ${bar?.mark ?: ""}", r.value, onDismiss = { sd.request(null) }) { v ->
                 sd.applyLegEdit(r, v); sd.request(null)
             }
+        }
+        is SdRequest.EditBend -> SdValueDialog("Bend ${r.index + 1} angle", kotlin.math.abs(r.value), suffix = "°",
+            onDismiss = { sd.request(null) }) { v ->
+            sd.applyBendEdit(r.entityId, r.index, v); sd.request(null)
         }
         is SdRequest.EditDimension -> SdValueDialog("Dimension value", r.value, onDismiss = { sd.request(null) }) { v ->
             sd.applyDimensionEdit(r.entityId, v); sd.request(null)
@@ -289,9 +293,16 @@ private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, visible: Boolean, on
     val selection by sd.selection.collectAsStateWithLifecycle()
     val doc by sd.doc.collectAsStateWithLifecycle()
     val meta by sd.meta.collectAsStateWithLifecycle()
+    val editorId by sd.barEditor.collectAsStateWithLifecycle()
+    val barDiameter by sd.barDiameter.collectAsStateWithLifecycle()
+    val editing = editorId?.let { doc.byId(it) } as? SdBarEntity
+
+    // السيخ اتمسح أو اتراجع عنه: المحرّر يتقفل.
+    LaunchedEffect(editorId, editing == null) { if (editorId != null && editing == null) sd.openBarEditor(null) }
 
     val tools = listOf(
         ToolItem("Select", ToolIcon.Vec(Icons.Filled.HighlightAlt), tool == SdTool.SELECT) { sd.setTool(SdTool.SELECT) },
+        ToolItem("Draw bar", ToolIcon.Draw(Glyph.BAR), tool == SdTool.BAR) { sd.setTool(SdTool.BAR) },
         ToolItem("Pan", ToolIcon.Vec(Icons.Filled.PanTool), tool == SdTool.PAN) { sd.setTool(SdTool.PAN) },
         ToolItem("Pen", ToolIcon.Vec(Icons.Filled.Draw), tool == SdTool.PEN) { sd.setTool(SdTool.PEN) },
         ToolItem("Line", ToolIcon.Draw(Glyph.LINE), tool == SdTool.LINE) { sd.setTool(SdTool.LINE) },
@@ -308,7 +319,13 @@ private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, visible: Boolean, on
     // مخفي = مش مترسوم ومش بياخد لمس، بس حالته (التكبير) محفوظة.
     if (!visible) return
 
-    Box(Modifier.fillMaxSize()) {
+    BoxWithConstraints(Modifier.fillMaxSize()) {
+        val editorMax = maxHeight * 0.48f
+        // فتح المحرّر: السيخ يتعرض كامل في النص اللي فوقه.
+        LaunchedEffect(editorId) {
+            val b = editorId?.let { sd.doc.value.byId(it) }?.let { SdHit.bounds(it) } ?: return@LaunchedEffect
+            if (st.ready) st.vp = SdViewport.fit(b.inflate(250.0), st.widthPx.toDouble(), st.heightPx * 0.5, 56.0)
+        }
         SdCanvas(sd, st)
 
         // ── رقم اللوحة والإحداثيات (فوق شمال، بعد المسطرة)
@@ -341,14 +358,43 @@ private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, visible: Boolean, on
 
         DraftControls(sd, st)
 
-        // ── تحت: السيخ المختار + شريط الأدوات
-        Column(
+        // ── محرّر الأبعاد (بعد رسم سيخ أو Edit) بياخد مكان شريط الأدوات
+        if (editing != null) {
+            SdBarEditor(
+                sd, editing, doc.standard, editorMax,
+                onMore = { sd.openBarEditor(null); onEdit() },
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
+        } else Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(horizontal = 8.dp, vertical = 8.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             val sel = selection?.let { doc.byId(it) }
             if (sel != null) {
-                SelectionChip(sel, doc.standard, onEdit = onEdit, onDelete = { sd.deleteSelected() })
+                SelectionChip(
+                    sel, doc.standard,
+                    onEdit = { if (sel is SdBarEntity) sd.openBarEditor(sel.id) else onEdit() },
+                    onDelete = { sd.deleteSelected() }
+                )
+                Spacer(Modifier.height(6.dp))
+            }
+            if (tool == SdTool.BAR) {
+                // قطر السيخ اللي هيترسم + طريقة الرسم.
+                Column(
+                    Modifier.shadow(4.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp))
+                        .background(Color.White).padding(horizontal = 8.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        "Tap each bend point · tap the last point again to finish · tap the first to close",
+                        fontSize = 11.sp, color = SdColors.textMuted
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        SdCutting.STANDARD_DIAMETERS.forEach { d ->
+                            SdChip("T$d", barDiameter == d, { sd.setBarDiameter(d) })
+                        }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
             }
             ToolDock(
@@ -472,6 +518,15 @@ private fun GlyphIcon(g: Glyph, color: Color) {
         val w = size.width; val h = size.height
         val s = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
         when (g) {
+            Glyph.BAR -> {
+                // سيخ مثني بسُمك واضح — أيقونة أداة رسم السيخ.
+                val p = androidx.compose.ui.graphics.Path().apply {
+                    moveTo(w * 0.2f, h * 0.12f); lineTo(w * 0.2f, h * 0.62f)
+                    quadraticBezierTo(w * 0.2f, h * 0.82f, w * 0.4f, h * 0.82f)
+                    lineTo(w * 0.88f, h * 0.82f)
+                }
+                drawPath(p, color, style = Stroke(4.dp.toPx(), cap = StrokeCap.Round))
+            }
             Glyph.LINE -> {
                 drawLine(color, Offset(w * 0.15f, h * 0.85f), Offset(w * 0.85f, h * 0.15f), s.width, StrokeCap.Round)
                 drawCircle(color, 2.5.dp.toPx(), Offset(w * 0.15f, h * 0.85f))

@@ -137,7 +137,7 @@ fun SdCanvas(sd: SdBarsViewModel, st: SdCanvasState, modifier: Modifier = Modifi
         val labels = LabelCollector(measurer, dp, doc.standard.showUnits)
         for (e in doc.entities) {
             val sel = e.id == selection
-            drawEntity(e, vp, dp, sel, labels, measurer)
+            drawEntity(e, vp, dp, sel, labels, measurer, doc.standard)
         }
         labels.flush(this, hits)
         st.labelHits = hits
@@ -331,7 +331,8 @@ private fun DrawScope.dimensionLines(a: Offset, b: Offset, nrm: Pt, off: Float, 
 }
 
 private fun DrawScope.drawEntity(
-    e: SdEntity, vp: SdViewport, dp: Float, sel: Boolean, labels: LabelCollector, m: TextMeasurer
+    e: SdEntity, vp: SdViewport, dp: Float, sel: Boolean, labels: LabelCollector, m: TextMeasurer,
+    std: SdStandard
 ) {
     val color = if (sel) SdColors.selected else SdColors.object_
     val w = (if (sel) 2.5f else 1.6f) * dp
@@ -370,19 +371,19 @@ private fun DrawScope.drawEntity(
                 if (sel) SdColors.selected else SdColors.dimText
             )
         }
-        is SdBarEntity -> drawBar(e, vp, dp, sel, labels, m)
+        is SdBarEntity -> drawBar(e, vp, dp, sel, labels, m, std)
     }
 }
 
 private fun DrawScope.drawBar(
-    e: SdBarEntity, vp: SdViewport, dp: Float, sel: Boolean, labels: LabelCollector, m: TextMeasurer
+    e: SdBarEntity, vp: SdViewport, dp: Float, sel: Boolean, labels: LabelCollector, m: TextMeasurer,
+    std: SdStandard
 ) {
     val bar = e.bar
     val path = SdBarGeometry.path(bar)
     val pts = path.points.map { vp.toScreen(it).o() }
     val color = if (sel) SdColors.selected else SdColors.bar
-    val width = (bar.diameter * vp.scale).toFloat().coerceIn(2.5f * dp, 60f * dp)
-    polyline(pts, color, width)
+    drawRebar(path.points, bar, std, vp, dp, sel)
     val sb = Bounds.of(pts.map { Pt(it.x.toDouble(), it.y.toDouble()) })
 
     // العلامة فوق الشكل: "B01 · 4T12".
@@ -418,6 +419,70 @@ private fun DrawScope.drawBar(
             LabelHit(e.id, s.kind, s.index, s.value, LabelBox(0.0, 0.0, 0.0, 0.0)),
             if (sel) SdColors.selected else SdColors.dimText
         )
+    }
+
+    // أرقام زوايا الثني جوّه كل ركن — بتتداس وتتعدّل زي الأطوال.
+    for (bm in SdBarGeometry.bendMarks(bar)) {
+        val v = vp.toScreen(bm.at)
+        val inside = Pt(bm.inside.x, -bm.inside.y)
+        val at = v + inside * (30.0 * dp)
+        labels.add(
+            abs(bm.angle), "${SdCutting.fmt(abs(bm.angle))}°", at, inside, 0f,
+            LabelHit(e.id, null, bm.index, bm.angle, LabelBox(0.0, 0.0, 0.0, 0.0), bend = true),
+            if (sel) SdColors.selected else SdColors.angle
+        )
+    }
+}
+
+/**
+ * السيخ زي ما بيتصنع: خط المنتصف ملفوف بنصف قطر الثني الحقيقي، وسُمكه
+ * القطر الحقيقي، ومتظلّل كأسطوانة وعليه ريش (نتوءات) — شكل Revit.
+ * لو صغير على الشاشة بيترسم خط عادي.
+ */
+private fun DrawScope.drawRebar(world: List<Pt>, bar: SdBar, std: SdStandard, vp: SdViewport, dp: Float, sel: Boolean) {
+    val d = bar.diameter.toDouble()
+    val r = bar.bendRadius ?: std.radiusFor(bar.diameter)
+    val centre = if (bar.shape == BarShape.CIRCULAR) world else SdBarGeometry.filleted(world, r + d / 2)
+    val pts = centre.map { vp.toScreen(it).o() }
+    if (pts.size < 2) return
+    val w = (d * vp.scale).toFloat()
+    if (w < 3f * dp) {
+        polyline(pts, if (sel) SdColors.selected else SdColors.bar, maxOf(w, 2.5f * dp))
+        return
+    }
+    val path = Path().apply {
+        moveTo(pts[0].x, pts[0].y)
+        for (k in 1 until pts.size) lineTo(pts[k].x, pts[k].y)
+    }
+    fun st(width: Float) = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    if (sel) drawPath(path, SdColors.selected.copy(alpha = 0.45f), style = st(w + 8f * dp))
+    drawPath(path, SdColors.steelDark, style = st(w))
+    drawPath(path, SdColors.steelMid, style = st(w * 0.72f))
+    drawPath(path, SdColors.steelLight, style = st(w * 0.26f))
+
+    // الريش: خطوط مايلة عرض السيخ كل ~0.65d.
+    if (w < 7f * dp) return
+    val step = (0.65 * d * vp.scale).toFloat()
+    val ribW = maxOf(1f, w * 0.09f)
+    val ribColor = SdColors.steelDark.copy(alpha = 0.6f)
+    var carry = step / 2
+    var count = 0
+    for (k in 1 until pts.size) {
+        val a = pts[k - 1]; val b = pts[k]
+        val seg = b - a
+        val len = seg.getDistance()
+        if (len < 1e-3f) continue
+        val u = seg / len
+        val n = Offset(-u.y, u.x)
+        // ميل الريشة ~25° عن العمودي.
+        val dir = (n * 0.906f + u * 0.423f) * (w * 0.46f)
+        var t = carry
+        while (t < len && count < 4000) {
+            val c = a + u * t
+            drawLine(ribColor, c - dir, c + dir, ribW, StrokeCap.Round)
+            t += step; count++
+        }
+        carry = t - len
     }
 }
 
@@ -472,7 +537,7 @@ private fun DrawScope.drawDraft(d: SdDraft, vp: SdViewport, dp: Float, m: TextMe
         }
         is SdDraft.Poly -> {
             val pts = d.points.map { vp.toScreen(it).o() }
-            polyline(pts, c, w)
+            if (d.bar) polyline(pts, SdColors.steelMid, 5f * dp) else polyline(pts, c, w)
             pts.forEach { drawCircle(c, 3.5f * dp, it) }
             d.hover?.let { h ->
                 val hp = vp.toScreen(h).o()

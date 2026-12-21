@@ -8,7 +8,7 @@ import com.corewall.qaqc.sdbars.engine.*
 /** شكل تحت الرسم لسه ما اتثبّتش. كله بإحداثيات العالم (مم). */
 sealed interface SdDraft {
     data class Two(val tool: SdTool, val a: Pt, val b: Pt) : SdDraft
-    data class Poly(val points: List<Pt>, val hover: Pt?) : SdDraft
+    data class Poly(val points: List<Pt>, val hover: Pt?, val bar: Boolean = false) : SdDraft
     data class Arc3(val points: List<Pt>, val hover: Pt?) : SdDraft
     data class Free(val points: List<Pt>) : SdDraft
 }
@@ -19,7 +19,9 @@ data class LabelHit(
     val kind: SegKind?,
     val index: Int,
     val value: Double,
-    val box: LabelBox
+    val box: LabelBox,
+    /** رقم زاوية ثنية (مش طول) — [index] رقم الثنية. */
+    val bend: Boolean = false
 )
 
 /**
@@ -169,7 +171,7 @@ class SdInteraction(
                     st.draft = d.copy(b = snapped(screen, d.a))
                 }
             }
-            SdTool.POLYLINE, SdTool.ARC, SdTool.TEXT -> {
+            SdTool.BAR, SdTool.POLYLINE, SdTool.ARC, SdTool.TEXT -> {
                 mode = Mode.TAP
                 hover(screen)
             }
@@ -245,7 +247,7 @@ class SdInteraction(
             Mode.MOVE -> if (!moved) sd.select(pickedId)
             Mode.TAP -> when (tool) {
                 SdTool.SELECT -> tapLabel?.let(::openLabel)
-                SdTool.POLYLINE -> polyTap(screen)
+                SdTool.POLYLINE, SdTool.BAR -> polyTap(screen)
                 SdTool.ARC -> arcTap(screen)
                 SdTool.TEXT -> sd.request(SdRequest.AddText(snapped(screen)))
                 else -> Unit
@@ -285,7 +287,7 @@ class SdInteraction(
     /** حركة القلم من غير لمس (S Pen hover) — معاينة النقطة الجاية. */
     fun onHover(screen: Pt) {
         when (sd.tool.value) {
-            SdTool.POLYLINE, SdTool.ARC -> hover(screen)
+            SdTool.BAR, SdTool.POLYLINE, SdTool.ARC -> hover(screen)
             SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION -> {
                 val d = st.draft as? SdDraft.Two
                 if (d != null) st.draft = d.copy(b = snapped(screen, d.a)) else snapped(screen)
@@ -307,7 +309,8 @@ class SdInteraction(
     private fun openLabel(l: LabelHit) {
         sd.select(l.entityId)
         sd.request(
-            if (l.kind == null) SdRequest.EditDimension(l.entityId, l.value)
+            if (l.bend) SdRequest.EditBend(l.entityId, l.index, l.value)
+            else if (l.kind == null) SdRequest.EditDimension(l.entityId, l.value)
             else SdRequest.EditLeg(l.entityId, l.kind, l.index, l.value)
         )
     }
@@ -329,7 +332,7 @@ class SdInteraction(
     private fun polyTap(screen: Pt) {
         val d = st.draft as? SdDraft.Poly
         val p = snapped(screen, d?.points?.lastOrNull())
-        if (d == null) { st.draft = SdDraft.Poly(listOf(p), null); return }
+        if (d == null) { st.draft = SdDraft.Poly(listOf(p), null, bar = sd.tool.value == SdTool.BAR); return }
         val first = d.points.first()
         val last = d.points.last()
         when {
@@ -342,9 +345,9 @@ class SdInteraction(
     fun finishPoly(closed: Boolean) {
         val d = st.draft as? SdDraft.Poly ?: return
         st.cancelDraft()
-        if (d.points.size >= 2) {
-            sd.addEntity(SdPolyline(SdIds.next(), d.points, closed && d.points.size >= 3))
-        }
+        if (d.points.size < 2) return
+        if (d.bar) sd.createBarFromPoints(d.points, closed)
+        else sd.addEntity(SdPolyline(SdIds.next(), d.points, closed && d.points.size >= 3))
     }
 
     private fun arcTap(screen: Pt) {

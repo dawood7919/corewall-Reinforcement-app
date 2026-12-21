@@ -34,7 +34,7 @@ import kotlinx.serialization.json.Json
 import java.io.File
 
 enum class SdTool(val label: String) {
-    SELECT("Select"), PEN("Pen"), LINE("Line"), POLYLINE("Polyline"), RECT("Rectangle"),
+    SELECT("Select"), BAR("Draw bar"), PEN("Pen"), LINE("Line"), POLYLINE("Polyline"), RECT("Rectangle"),
     ARC("Arc"), CIRCLE("Circle"), DIMENSION("Dimension"), TEXT("Text"), ARROW("Arrow"),
     ERASER("Eraser"), PAN("Pan")
 }
@@ -60,6 +60,7 @@ sealed interface SdRequest {
     data class EditLeg(val entityId: String, val kind: SegKind, val index: Int, val value: Double) : SdRequest
     data class EditDimension(val entityId: String, val value: Double) : SdRequest
     data class AddText(val at: Pt) : SdRequest
+    data class EditBend(val entityId: String, val index: Int, val value: Double) : SdRequest
     data object Settings : SdRequest
     data object ShapeLibrary : SdRequest
 }
@@ -162,6 +163,40 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
     // ═══════════════════════════════════════ الأدوات والعرض
 
     fun setTool(t: SdTool) { _tool.value = t }
+
+    /** قطر السيخ اللي أداة "رسم سيخ" بترسم بيه. */
+    private val _barDiameter = MutableStateFlow(12)
+    val barDiameter: StateFlow<Int> = _barDiameter.asStateFlow()
+    fun setBarDiameter(d: Int) { _barDiameter.value = d }
+
+    /** محرّر الأبعاد تحت اللوحة (زي ASD): بيتفتح بعد رسم السيخ أو من "Edit". */
+    private val _barEditor = MutableStateFlow<String?>(null)
+    val barEditor: StateFlow<String?> = _barEditor.asStateFlow()
+    fun openBarEditor(id: String?) { _barEditor.value = id; if (id != null) _selection.value = id }
+
+    /**
+     * سيخ من النقط المرسومة بأداة "رسم سيخ". المقفول (كانة) بيرجع لأول نقطة.
+     * بعد الإنشاء محرّر الأبعاد بيتفتح عشان المهندس يكتب الأرقام الحقيقية.
+     */
+    fun createBarFromPoints(points: List<Pt>, closed: Boolean) {
+        val pts = if (closed && points.size >= 3) points + points.first() else points
+        val d = _doc.value
+        val bar = SdShapes.fromPolyline(pts, d.nextMark(), _barDiameter.value, 1) ?: return
+        val e = SdBarEntity(SdIds.next("b"), bar.copy(element = _meta.value?.element ?: ""))
+        edit { it.add(e) }
+        _selection.value = e.id
+        _barEditor.value = e.id
+        _tool.value = SdTool.SELECT
+    }
+
+    /** تعديل زاوية ثنية — بيحتفظ باتجاهها (يمين/شمال) لو الرقم اتكتب موجب. */
+    fun applyBendEdit(id: String, index: Int, value: Double) {
+        updateBar(id) { b ->
+            val old = b.bends.getOrNull(index) ?: return@updateBar b
+            val v = if (value > 0 && old < 0) -value else value
+            SdShapes.setBend(b, index, v.coerceIn(-180.0, 180.0))
+        }
+    }
     fun toggleGrid() { _grid.value = !_grid.value }
     fun toggleSnap() { _snap.value = !_snap.value }
     fun setLayout(l: SdLayout) { _layout.value = l }
