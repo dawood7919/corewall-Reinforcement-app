@@ -267,7 +267,8 @@ private class Ann(
     val style: DimStyle,
     val angles: Boolean,
     val units: Boolean,
-    val qty: Map<String, Int>
+    val qty: Map<String, Int>,
+    val display: SdDisplay
 ) {
     /** مسافة الوصف تحت السيخ (بعد أرقام الأبعاد) بالبكسل. */
     val liftPx: Float get() = textPx * (if (style == DimStyle.TEXT_ONLY) 2.3f else 3.7f)
@@ -281,7 +282,7 @@ private class Ann(
             val d = doc.display
             val px = if (d.textScaling == TextScaling.DRAWING) (d.textHeight * scale).toFloat()
             else 12f * dp * fontScale * (d.textHeight / 70.0).toFloat()
-            return Ann(px.coerceAtMost(400f), density, fontScale, d.dimStyle, d.showAngles, d.showUnits, doc.quantityByMark())
+            return Ann(px.coerceAtMost(400f), density, fontScale, d.dimStyle, d.showAngles, d.showUnits, doc.quantityByMark(), d)
         }
     }
 }
@@ -394,7 +395,12 @@ private fun DrawScope.drawEntity(
             drawLine(color, a, b, w, StrokeCap.Round)
             arrowHead(a, b, 12 * dp, color)
         }
-        is SdPolyline -> polyline(e.points.map { vp.toScreen(it).o() }, color, w, e.closed)
+        is SdPolyline -> {
+            val pts = e.points.map { vp.toScreen(it).o() }
+            val info = e.slab
+            if (info == null) polyline(pts, color, w, e.closed)
+            else drawSlab(pts, info, sel, dp, m, ann)
+        }
         is SdRect -> polyline(SdSnap.rectCorners(e).map { vp.toScreen(it).o() }, color, w, closed = true)
         is SdCircle -> drawCircle(color, (e.r * vp.scale).toFloat(), vp.toScreen(e.c).o(), style = Stroke(w))
         is SdArc -> polyline(SdHit.arcPoints(e).map { vp.toScreen(it).o() }, color, w)
@@ -435,17 +441,40 @@ private fun DrawScope.drawBar(
     val path = SdBarGeometry.path(bar)
     val pts = path.points.map { vp.toScreen(it).o() }
     val color = if (sel) SdColors.selected else SdColors.bar
-    drawRebar(path.points, bar, std, vp, dp, sel)
+    // مجموعة (Rebar set): الأسياخ اللي طريقة العرض بتقول عليها + خط التوزيع.
+    val offsets = SdBarSets.offsets(bar)
+    for (i in SdBarSets.visible(bar)) {
+        val o = offsets[i]
+        drawRebar(if (i == 0) path.points else path.points.map { it + o }, bar, std, vp, dp, sel, ann.display)
+    }
+    if (ann.display.showDistribution) SdBarSets.line(bar)?.let { (la, lb) ->
+        val a = vp.toScreen(la).o(); val b = vp.toScreen(lb).o()
+        val lc = if (sel) SdColors.selected else SdColors.dimText
+        drawLine(lc, a, b, 1.2f * dp)
+        val len = (b - a).getDistance()
+        val dir = if (len < 1e-3f) Offset(0f, 1f) else (b - a) / len
+        val t = (dir + Offset(dir.y, -dir.x)) * (5f * dp / 1.4142f)
+        val n = offsets.size
+        val stepPx = if (n > 1) len / (n - 1) else 0f
+        // شرطة عند كل سيخ لو المسافة على الشاشة كفاية، وعند الطرفين دايماً.
+        val every = stepPx >= 5f * dp && n <= 400
+        for (k in 0 until n) {
+            if (!every && k != 0 && k != n - 1) continue
+            val c = a + dir * (stepPx * k)
+            val big = k == 0 || k == n - 1
+            drawLine(lc, c - t * (if (big) 1f else 0.6f), c + t * (if (big) 1f else 0.6f), (if (big) 1.6f else 1f) * dp)
+        }
+    }
     val sb = Bounds.of(pts.map { Pt(it.x.toDouble(), it.y.toDouble()) })
 
     // الوصف ("B01  13T20 @200") تحت السيخ — بيتسحب لأي مكان وبيفضل تابع للسيخ.
     run {
-        if (!ann.visible) return@run
+        if (!ann.visible || !ann.display.showDescriptions) return@run
         val anchorW = SdBarText.anchor(bar, SdBarText.liftFor(ann.liftPx + (bar.diameter * vp.scale / 2).toFloat(), vp.scale))
         val a = vp.toScreen(anchorW).o()
         val ink = if (sel) SdColors.selected else SdColors.text
         val markL = m.measure(bar.mark + "  ", TextStyle(color = if (bar.detail) SdColors.accent else SdColors.textMuted, fontSize = ann.sp(1f), fontWeight = FontWeight.Bold))
-        val descL = m.measure(SdBarText.label(bar, ann.qty[bar.mark], std), TextStyle(color = ink, fontSize = ann.sp(1.25f), fontWeight = FontWeight.Bold))
+        val descL = m.measure(SdBarText.label(bar, ann.qty[bar.mark], std, ann.display), TextStyle(color = ink, fontSize = ann.sp(1.25f), fontWeight = FontWeight.Bold))
         val tw = markL.size.width + descL.size.width
         val left = a.x - tw / 2f
         val top = a.y
@@ -476,6 +505,7 @@ private fun DrawScope.drawBar(
     if (sb.width + sb.height < 40 * dp) return
 
     if (!ann.visible) return
+    if (!ann.display.showDimensions) return
     val centre = vp.toScreen(path.centroid)
     val barHalf = (bar.diameter * vp.scale / 2).toFloat()
     val off = if (ann.style == DimStyle.TEXT_ONLY) barHalf else barHalf + ann.textPx * 1.6f
@@ -520,25 +550,33 @@ private fun DrawScope.drawBar(
  * القطر الحقيقي، ومتظلّل كأسطوانة وعليه ريش (نتوءات) — شكل Revit.
  * لو صغير على الشاشة بيترسم خط عادي.
  */
-private fun DrawScope.drawRebar(world: List<Pt>, bar: SdBar, std: SdStandard, vp: SdViewport, dp: Float, sel: Boolean) {
+private fun DrawScope.drawRebar(
+    world: List<Pt>, bar: SdBar, std: SdStandard, vp: SdViewport, dp: Float, sel: Boolean, display: SdDisplay
+) {
     val d = bar.diameter.toDouble()
     val r = bar.bendRadius ?: std.radiusFor(bar.diameter)
     val centre = if (bar.shape == BarShape.CIRCULAR) world else SdBarGeometry.filleted(world, r + d / 2)
     val pts = centre.map { vp.toScreen(it).o() }
     if (pts.size < 2) return
     val w = (d * vp.scale).toFloat()
-    if (w < 3f * dp) {
-        polyline(pts, if (sel) SdColors.selected else SdColors.bar, maxOf(w, 2.5f * dp))
-        return
-    }
+    val tint = if (display.colorByDiameter) SdColors.forDiameter(bar.diameter) else null
     val path = Path().apply {
         moveTo(pts[0].x, pts[0].y)
         for (k in 1 until pts.size) lineTo(pts[k].x, pts[k].y)
     }
     fun st(width: Float) = Stroke(width, cap = StrokeCap.Round, join = StrokeJoin.Round)
+    if (display.barStyle == BarStyle.CENTERLINE || w < 3f * dp) {
+        if (sel) drawPath(path, SdColors.selected.copy(alpha = 0.35f), style = st(7f * dp))
+        drawPath(path, if (sel) SdColors.selected else tint ?: SdColors.bar, style = st(maxOf(if (display.barStyle == BarStyle.CENTERLINE) 1.8f * dp else w, 2.2f * dp)))
+        return
+    }
     if (sel) drawPath(path, SdColors.selected.copy(alpha = 0.45f), style = st(w + 8f * dp))
+    if (display.barStyle == BarStyle.SOLID) {
+        drawPath(path, tint ?: SdColors.steelDark, style = st(w))
+        return
+    }
     drawPath(path, SdColors.steelDark, style = st(w))
-    drawPath(path, SdColors.steelMid, style = st(w * 0.72f))
+    drawPath(path, tint ?: SdColors.steelMid, style = st(w * 0.72f))
     drawPath(path, SdColors.steelLight, style = st(w * 0.26f))
 
     // الريش: خطوط مايلة عرض السيخ كل ~0.65d.
@@ -569,8 +607,15 @@ private fun DrawScope.drawRebar(world: List<Pt>, bar: SdBar, std: SdStandard, vp
 
 private fun DrawScope.drawHandles(e: SdEntity, vp: SdViewport, dp: Float) {
     val s = 9 * dp
-    SdTransform.handles(e).forEach {
+    val hs = SdTransform.handles(e)
+    val setEnd = if (e is SdBarEntity && e.bar.set != null) hs.size - 1 else -1
+    hs.forEachIndexed { i, it ->
         val p = vp.toScreen(it).o()
+        if (i == setEnd) {
+            drawCircle(Color.White, 7 * dp, p)
+            drawCircle(SdColors.selected, 7 * dp, p, style = Stroke(2f * dp))
+            return@forEachIndexed
+        }
         drawRect(Color.White, Offset(p.x - s / 2, p.y - s / 2), Size(s, s))
         drawRect(SdColors.selected, Offset(p.x - s / 2, p.y - s / 2), Size(s, s), style = Stroke(1.5f * dp))
     }
@@ -598,7 +643,7 @@ private fun DrawScope.drawDraft(d: SdDraft, vp: SdViewport, dp: Float, m: TextMe
         is SdDraft.Two -> {
             val a = vp.toScreen(d.a).o(); val b = vp.toScreen(d.b).o()
             when (d.tool) {
-                SdTool.RECT, SdTool.STIRRUP -> {
+                SdTool.RECT, SdTool.STIRRUP, SdTool.SLAB, SdTool.OPENING -> {
                     polyline(listOf(a, Offset(b.x, a.y), b, Offset(a.x, b.y)), c, w, closed = true, dash = true)
                     info("${fmtLen(abs(d.b.x - d.a.x))} × ${fmtLen(abs(d.b.y - d.a.y))}", b)
                 }
@@ -667,4 +712,36 @@ private fun DrawScope.drawSnap(p: Pt, kind: SnapKind, vp: SdViewport, dp: Float)
         }
         SnapKind.NONE -> drawCircle(c, 2.5f * dp, o)
     }
+}
+
+/**
+ * بلاطة: خرسانة رمادي فاتح بحدود سميكة واسمها وسُمكها؛ الفتحة بعلامة X
+ * وحدود متقطعة — نفس رموز لوح الشوب دروينج.
+ */
+private fun DrawScope.drawSlab(pts: List<Offset>, info: SlabInfo, sel: Boolean, dp: Float, m: TextMeasurer, ann: Ann) {
+    if (pts.size < 3) return
+    val path = Path().apply {
+        moveTo(pts[0].x, pts[0].y)
+        for (k in 1 until pts.size) lineTo(pts[k].x, pts[k].y)
+        close()
+    }
+    val edge = if (sel) SdColors.selected else SdColors.object_
+    if (info.kind == SlabKind.OPENING) {
+        drawPath(path, Color.White)
+        val xs = pts.map { it.x }; val ys = pts.map { it.y }
+        val tl = Offset(xs.min(), ys.min()); val br = Offset(xs.max(), ys.max())
+        drawLine(edge.copy(alpha = 0.6f), tl, br, 1f * dp)
+        drawLine(edge.copy(alpha = 0.6f), Offset(br.x, tl.y), Offset(tl.x, br.y), 1f * dp)
+        drawPath(path, edge, style = Stroke(1.6f * dp, pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f * dp, 6f * dp))))
+        return
+    }
+    drawPath(path, SdColors.concrete)
+    drawPath(path, edge, style = Stroke((if (sel) 3f else 2.2f) * dp, join = StrokeJoin.Miter))
+    if (!ann.visible) return
+    val xs = pts.map { it.x }; val ys = pts.map { it.y }
+    val l = m.measure(
+        "${info.name}  (h=${SdCutting.fmt(info.thickness)})",
+        TextStyle(color = SdColors.textMuted, fontSize = ann.sp(1.1f), fontWeight = FontWeight.Bold)
+    )
+    drawText(l, topLeft = Offset(xs.min() + 6 * dp, ys.min() + 4 * dp))
 }

@@ -137,7 +137,30 @@ object SdBarExporter {
         when (e) {
             is SdLine -> line(c, px(e.a), px(e.b), p)
             is SdArrow -> { line(c, px(e.a), px(e.b), p); arrowHead(c, px(e.a), px(e.b), 9 * u, LINE) }
-            is SdPolyline -> stroke(c, (if (e.closed) e.points + e.points.first() else e.points).map(px), p)
+            is SdPolyline -> {
+                val ring = (if (e.closed) e.points + e.points.first() else e.points).map(px)
+                val info = e.slab
+                if (info == null) stroke(c, ring, p)
+                else if (info.kind == SlabKind.OPENING) {
+                    val dash = paint(LINE, 1.2 * u).apply {
+                        pathEffect = android.graphics.DashPathEffect(floatArrayOf((8 * u).toFloat(), (5 * u).toFloat()), 0f)
+                    }
+                    stroke(c, ring, dash)
+                    val bb = Bounds.of(ring)
+                    line(c, Pt(bb.minX, bb.minY), Pt(bb.maxX, bb.maxY), paint(MUTED, 0.8 * u))
+                    line(c, Pt(bb.maxX, bb.minY), Pt(bb.minX, bb.maxY), paint(MUTED, 0.8 * u))
+                } else {
+                    val path = android.graphics.Path().apply {
+                        moveTo(ring[0].x.toFloat(), ring[0].y.toFloat())
+                        ring.drop(1).forEach { lineTo(it.x.toFloat(), it.y.toFloat()) }
+                        close()
+                    }
+                    c.drawPath(path, fill(0xFFF1F3F5.toInt()))
+                    stroke(c, ring, paint(LINE, 2.4 * u))
+                    val bb = Bounds.of(ring)
+                    c.drawText("${info.name}  (h=${SdCutting.fmt(info.thickness)})", (bb.minX + 6 * u).toFloat(), (bb.minY + 14 * u).toFloat(), text(11 * u, MUTED, bold = true))
+                }
+            }
             is SdRect -> stroke(c, SdSnap.rectCorners(e).let { it + it.first() }.map(px), p)
             is SdCircle -> { val cc = px(e.c); c.drawCircle(cc.x.toFloat(), cc.y.toFloat(), (e.r * k).toFloat(), p) }
             is SdArc -> stroke(c, SdHit.arcPoints(e).map(px), p)
@@ -163,17 +186,45 @@ object SdBarExporter {
         val pts = centre.map(px)
         val w = max(d * k, 2.2 * u)
 
-        // ── السيخ: ظل أسطواني + ريش
-        stroke(c, pts, paint(STEEL_DARK, w))
-        stroke(c, pts, paint(STEEL_MID, w * 0.72))
-        stroke(c, pts, paint(STEEL_LIGHT, w * 0.26))
-        if (w > 5 * u) ribs(c, pts, w, 0.65 * d * k)
+        // ── السيخ: ظل أسطواني + ريش — وكل الأسياخ الظاهرة من المجموعة (Rebar set)
+        val offsets = SdBarSets.offsets(bar)
+        val disp = job.display
+        for (i in SdBarSets.visible(bar)) {
+            val o = offsets[i]
+            val q = if (i == 0) pts else centre.map { px(it + o) }
+            when (disp.barStyle) {
+                BarStyle.CENTERLINE -> stroke(c, q, paint(STEEL_DARK, 1.6 * u))
+                BarStyle.SOLID -> stroke(c, q, paint(STEEL_DARK, w))
+                BarStyle.REALISTIC -> {
+                    stroke(c, q, paint(STEEL_DARK, w))
+                    stroke(c, q, paint(STEEL_MID, w * 0.72))
+                    stroke(c, q, paint(STEEL_LIGHT, w * 0.26))
+                    if (w > 5 * u) ribs(c, q, w, 0.65 * d * k)
+                }
+            }
+        }
+        // خط التوزيع بشرطة عند كل سيخ (Multi-rebar annotation).
+        if (disp.showDistribution) SdBarSets.line(bar)?.let { (la, lb) ->
+            val a = px(la); val b = px(lb)
+            val lp = paint(MUTED, 0.9 * u)
+            line(c, a, b, lp)
+            val len = a.dist(b)
+            val dir = if (len < 1e-6) Pt(0.0, 1.0) else (b - a) * (1 / len)
+            val t = (dir + Pt(dir.y, -dir.x)) * (4 * u / 1.4142)
+            val n = offsets.size
+            val step = if (n > 1) len / (n - 1) else 0.0
+            for (kk in 0 until n) {
+                if (step < 4 * u && kk != 0 && kk != n - 1) continue
+                val cc = a + dir * (step * kk)
+                line(c, cc - t, cc + t, paint(MUTED, if (kk == 0 || kk == n - 1) 1.3 * u else 0.8 * u))
+            }
+        }
 
         // ── الأبعاد (خارج الشكل) بنفس شكل إعدادات اللوحة
         val cen = px(path.centroid)
         val unit = if (job.display.showUnits) " mm" else ""
         val style = job.display.dimStyle
-        for (s in path.segs) {
+        for (s in if (disp.showDimensions) path.segs else emptyList()) {
             val a = px(s.a); val b = px(s.b)
             if (s.kind == SegKind.DIAMETER) {
                 dimension(c, a, b, Pt(0.0, -1.0), 0.0, SdCutting.fmt(s.value) + unit, style, u, lineOnly = false)
@@ -201,7 +252,8 @@ object SdBarExporter {
         // ── الوصف تحت السيخ: "B01  13T20 @200" — وخط إشارة لو اتسحب بعيد.
         val anchorW = SdBarText.anchor(bar, labelLift)
         val a = px(anchorW)
-        val label = SdBarText.label(bar, job.qtyByMark[bar.mark], job.std)
+        if (!disp.showDescriptions) return
+        val label = SdBarText.label(bar, job.qtyByMark[bar.mark], job.std, disp)
         val dP = text(13 * u, DESC, bold = true)
         val mP = text(10 * u, MUTED, bold = true)
         val lw = dP.measureText(label)

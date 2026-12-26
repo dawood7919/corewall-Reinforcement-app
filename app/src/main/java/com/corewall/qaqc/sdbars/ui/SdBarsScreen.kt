@@ -200,6 +200,12 @@ private fun Workspace(sd: SdBarsViewModel) {
         null -> Unit
     }
 
+    val slabDlg by sd.slabDialog.collectAsStateWithLifecycle()
+    slabDlg?.let { sid ->
+        (doc.byId(sid) as? SdPolyline)?.let { sl -> SdSlabDialog(sd, sl) { sd.openSlabDialog(null) } }
+            ?: LaunchedEffect(sid) { sd.openSlabDialog(null) }
+    }
+
     when (val dlg = dialog) {
         "meta" -> meta?.let { m ->
             SdMetaDialog("Drawing information", m, "Save", onDismiss = { dialog = null }) { sd.updateMeta(it); dialog = null }
@@ -214,7 +220,8 @@ private fun Workspace(sd: SdBarsViewModel) {
         "revisions" -> SdRevisionsDialog(sd) { dialog = null }
         "export" -> SdExportDialog(sd) { dialog = null }
         "rebar" -> SdRebarPicker(sd.barDiameter.value, sd.startEnd.value, sd.finishEnd.value, onDismiss = { dialog = null },
-            onLibrary = { dialog = null; sd.request(SdRequest.ShapeLibrary) }) { stirrup, d, startEnd, finishEnd ->
+            onLibrary = { dialog = null; sd.request(SdRequest.ShapeLibrary) },
+            onSlab = { dialog = null; sd.setTool(SdTool.SLAB) }) { stirrup, d, startEnd, finishEnd ->
             dialog = null
             sd.setBarDiameter(d)
             sd.setEnds(startEnd, finishEnd)
@@ -291,7 +298,7 @@ private fun TopBar(
                     item("Revisions", Icons.Filled.History, "revisions")
                     HorizontalDivider()
                     item("Export sheet (PDF / Excel)", Icons.Filled.PictureAsPdf, "export")
-                    item("Display: text & dimensions", Icons.Filled.Tune, "display")
+                    item("Settings", Icons.Filled.Tune, "display")
                     item("Detailing standard", Icons.Filled.Settings, "settings")
                     HorizontalDivider()
                     item("Detail all bars (تفريد)", Icons.Filled.ViewModule, "detailAll")
@@ -381,7 +388,9 @@ private fun DrawTab(sd: SdBarsViewModel, st: SdCanvasState, onData: () -> Unit, 
                             onNewMark = { sd.duplicateAsNew(sel.id) },
                             onMirror = { lr -> sd.mirrorBar(sel.id, lr) },
                             onDetail = { (sel as? SdBarEntity)?.let { sd.detailBars(setOf(it.bar.mark)) } },
-                            onDelete = { sd.deleteSelected() }
+                            onDelete = { sd.deleteSelected() },
+                            onRotate = { sd.rotateBarBy(sel.id, 90.0) },
+                            onReinforce = { sd.openSlabDialog(sel.id) }
                         )
                         Spacer(Modifier.height(10.dp))
                     }
@@ -432,6 +441,8 @@ private fun ActiveCommand(sd: SdBarsViewModel, st: SdCanvasState, tool: SdTool, 
         SdTool.ARROW -> "Arrow · drag tail to head"
         SdTool.ERASER -> "Eraser · tap or swipe objects"
         SdTool.PAN -> "Pan"
+        SdTool.SLAB -> "Slab · drag the slab outline corner to corner"
+        SdTool.OPENING -> "Opening · drag the opening corner to corner"
         SdTool.SELECT -> ""
     }
     Column(
@@ -455,7 +466,8 @@ private fun ActiveCommand(sd: SdBarsViewModel, st: SdCanvasState, tool: SdTool, 
 private fun SelectionCard(
     e: SdEntity, std: SdStandard,
     onDims: () -> Unit, onDescription: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit,
-    onCopy: () -> Unit, onNewMark: () -> Unit, onMirror: (Boolean) -> Unit, onDetail: () -> Unit
+    onCopy: () -> Unit, onNewMark: () -> Unit, onMirror: (Boolean) -> Unit, onDetail: () -> Unit,
+    onRotate: () -> Unit = {}, onReinforce: () -> Unit = {}
 ) {
     Column(
         Modifier.fillMaxWidth().shadow(8.dp, RoundedCornerShape(18.dp)).clip(RoundedCornerShape(18.dp))
@@ -482,8 +494,26 @@ private fun SelectionCard(
                 ActionChip("Copy", Icons.Filled.ContentCopy, onCopy)
                 ActionChip("Mirror ↔", Icons.Filled.Flip, { onMirror(true) })
                 ActionChip("Mirror ↕", Icons.Filled.Flip, { onMirror(false) })
+                ActionChip("Rotate 90°", Icons.Filled.RotateLeft, onRotate)
                 if (!b.detail) ActionChip("New mark", Icons.Filled.AddBox, onNewMark)
                 if (!b.detail) ActionChip("Detail", Icons.Filled.ViewModule, onDetail)
+                ActionChip("Export", Icons.Filled.Share, onExport)
+                ActionChip("Delete", Icons.Filled.Delete, onDelete, danger = true)
+            }
+        } else if (e is SdPolyline && e.slab != null) {
+            val info = e.slab
+            val bb = Bounds.of(e.points)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (info.kind == SlabKind.SLAB) "${info.name}  ·  h=${SdCutting.fmt(info.thickness)}" else "Opening",
+                    fontWeight = FontWeight.Bold, fontSize = 16.sp, color = SdColors.text
+                )
+                Spacer(Modifier.weight(1f))
+                Text("${SdCutting.fmt(Math.round(bb.width).toDouble())} × ${SdCutting.fmt(Math.round(bb.height).toDouble())}",
+                    fontSize = 12.sp, fontFamily = FontFamily.Monospace, color = SdColors.textMuted, modifier = Modifier.padding(end = 8.dp))
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState())) {
+                ActionChip(if (info.kind == SlabKind.SLAB) "Reinforce slab" else "Size", Icons.Filled.GridOn, onReinforce)
                 ActionChip("Export", Icons.Filled.Share, onExport)
                 ActionChip("Delete", Icons.Filled.Delete, onDelete, danger = true)
             }
@@ -632,6 +662,7 @@ fun SdRebarPicker(
     initialFinish: HookType?,
     onDismiss: () -> Unit,
     onLibrary: () -> Unit,
+    onSlab: () -> Unit = {},
     onStart: (stirrup: Boolean, diameter: Int, startEnd: HookType?, finishEnd: HookType?) -> Unit
 ) {
     var stirrup by remember { mutableStateOf<Boolean?>(null) }
@@ -649,7 +680,20 @@ fun SdRebarPicker(
                         TypeCard("Bar", "Tap the bend points", Glyph.BAR, Modifier.weight(1f)) { stirrup = false }
                         TypeCard("Stirrup", "Drag a rectangle", Glyph.STIRRUP, Modifier.weight(1f)) { stirrup = true }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(10.dp))
+                    Row(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(SdColors.page)
+                            .clickable(onClick = onSlab).padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Filled.GridOn, null, tint = SdColors.accent, modifier = Modifier.size(28.dp))
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("Slab", fontWeight = FontWeight.Bold, color = SdColors.text)
+                            Text("Drag the slab outline → bottom / top mesh, dimensions, BBS", fontSize = 11.sp, color = SdColors.textMuted)
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
                     TextButton(onClick = onLibrary) { Icon(Icons.Filled.Category, null, Modifier.size(18.dp)); Text(" From shape library (L, U, Z, links…)") }
                 } else {
                     FlowRowCompat(spacing = 8.dp) {
@@ -830,6 +874,8 @@ fun SdToolsSheet(sd: SdBarsViewModel, onDismiss: () -> Unit) {
     val grid by sd.grid.collectAsStateWithLifecycle()
     val snap by sd.snap.collectAsStateWithLifecycle()
     val items = listOf(
+        Triple("Slab", Icons.Filled.GridOn as Any, SdTool.SLAB),
+        Triple("Opening", Icons.Filled.CropFree, SdTool.OPENING),
         Triple("Line", Glyph.LINE as Any, SdTool.LINE),
         Triple("Polyline", Icons.Filled.Timeline, SdTool.POLYLINE),
         Triple("Rectangle", Icons.Filled.CropSquare, SdTool.RECT),
@@ -887,7 +933,7 @@ fun SdDisplayDialog(current: SdDisplay, onDismiss: () -> Unit, onOk: (SdDisplay)
     AlertDialog(
         onDismissRequest = onDismiss,
         containerColor = Color.White,
-        title = { Text("Display") },
+        title = { Text("Settings") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 SdSectionTitle("Text size")
@@ -917,9 +963,53 @@ fun SdDisplayDialog(current: SdDisplay, onDismiss: () -> Unit, onOk: (SdDisplay)
                     Text("Write \"mm\" after numbers", Modifier.weight(1f), color = SdColors.text)
                     Switch(checked = d.showUnits, onCheckedChange = { d = d.copy(showUnits = it) })
                 }
+
+                SdSectionTitle("Bar graphics (detail level)")
+                BarStyle.entries.forEach { st ->
+                    Row(Modifier.fillMaxWidth().clickable { d = d.copy(barStyle = st) }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = d.barStyle == st, onClick = { d = d.copy(barStyle = st) })
+                        Text(st.label, color = SdColors.text, fontSize = 14.sp)
+                    }
+                }
+                SwitchRow("Colour bars by diameter", d.colorByDiameter) { d = d.copy(colorByDiameter = it) }
+
+                SdSectionTitle("Show on drawing")
+                SwitchRow("Segment dimensions", d.showDimensions) { d = d.copy(showDimensions = it) }
+                SwitchRow("Bar descriptions", d.showDescriptions) { d = d.copy(showDescriptions = it) }
+                SwitchRow("Distribution lines (rebar sets)", d.showDistribution) { d = d.copy(showDistribution = it) }
+                SwitchRow("Layer in description (B1/T1…)", d.labelWithLayer) { d = d.copy(labelWithLayer = it) }
+                SwitchRow("Cutting length in description", d.labelWithLength) { d = d.copy(labelWithLength = it) }
+
+                SdSectionTitle("Drawing & editing")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SdNumberField("Length step (0 = off)", d.lengthStep, { v -> v?.let { if (it in 0.0..1000.0) d = d.copy(lengthStep = it) } }, Modifier.weight(1f), suffix = "mm")
+                    SdNumberField("Angle step (0 = off)", d.angleStep, { v -> v?.let { if (it in 0.0..90.0) d = d.copy(angleStep = it) } }, Modifier.weight(1f), suffix = "°")
+                }
+
+                SdSectionTitle("Rebar sets & slabs — defaults")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SdNumberField("Spacing", d.defaultSpacing, { v -> v?.let { if (it > 0) d = d.copy(defaultSpacing = it) } }, Modifier.weight(1f), suffix = "mm")
+                    SdNumberField("Slab thickness", d.slabThickness, { v -> v?.let { if (it > 0) d = d.copy(slabThickness = it) } }, Modifier.weight(1f), suffix = "mm")
+                }
+                Spacer(Modifier.height(4.dp))
+                SdNumberField("Concrete cover", d.slabCover, { v -> v?.let { if (it >= 0) d = d.copy(slabCover = it) } }, Modifier.fillMaxWidth(), suffix = "mm")
+                Presentation.entries.forEach { p ->
+                    Row(Modifier.fillMaxWidth().clickable { d = d.copy(defaultPresentation = p) }, verticalAlignment = Alignment.CenterVertically) {
+                        RadioButton(selected = d.defaultPresentation == p, onClick = { d = d.copy(defaultPresentation = p) })
+                        Text(p.label, color = SdColors.text, fontSize = 14.sp)
+                    }
+                }
             }
         },
         confirmButton = { TextButton(onClick = { onOk(d) }) { Text("Apply") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
+}
+
+@Composable
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, Modifier.weight(1f), color = SdColors.text, fontSize = 14.sp)
+        Switch(checked = checked, onCheckedChange = onChange)
+    }
 }

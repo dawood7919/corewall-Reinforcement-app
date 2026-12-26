@@ -585,4 +585,124 @@ class SdEngineTest {
         val ids = SdHit.inside(doc, Pt(-50.0, -50.0), Pt(2500.0, 2500.0))
         assertEquals(setOf("l1", "b"), ids.toSet())
     }
+
+    // ═══════════════════════════════ Rebar sets / slabs / vertex edit
+
+    private fun straight(len: Double, set: BarSet? = null) =
+        SdBar(mark = "B01", diameter = 12, shape = BarShape.STRAIGHT, quantity = 1, legs = listOf(Leg(len)), set = set)
+
+    @Test fun maxSpacingCountRoundsUp() {
+        val s = BarSet(LayoutRule.MAX_SPACING, 150.0, 2, 3000.0)
+        assertEquals(21, SdBarSets.count(s))          // 3000/150 = 20 spaces → 21 bars
+        assertEquals(150.0, SdBarSets.actualSpacing(s), 1e-9)
+        val s2 = s.copy(length = 3010.0)
+        assertEquals(22, SdBarSets.count(s2))         // never exceed max spacing
+        assertTrue(SdBarSets.actualSpacing(s2) <= 150.0)
+    }
+
+    @Test fun fixedNumberAndNumberWithSpacing() {
+        val f = BarSet(LayoutRule.FIXED_NUMBER, 0.0, 5, 2000.0)
+        assertEquals(5, SdBarSets.count(f)); assertEquals(500.0, SdBarSets.actualSpacing(f), 1e-9)
+        val n = BarSet(LayoutRule.NUMBER_WITH_SPACING, 200.0, 6, 0.0)
+        assertEquals(1000.0, SdBarSets.length(n), 1e-9)
+    }
+
+    @Test fun documentKeepsQuantityInSyncWithSet() {
+        val e = SdBarEntity("b", straight(2000.0, BarSet(LayoutRule.MAX_SPACING, 200.0, 2, 1000.0)))
+        var doc = SdDocument().add(e)
+        assertEquals(6, (doc.byId("b") as SdBarEntity).bar.quantity)
+        assertEquals(200.0, (doc.byId("b") as SdBarEntity).bar.spacing!!, 1e-9)
+        val cur = doc.byId("b") as SdBarEntity
+        doc = doc.replace(cur.copy(bar = cur.bar.copy(set = cur.bar.set!!.copy(spacing = 100.0))))
+        assertEquals(11, (doc.byId("b") as SdBarEntity).bar.quantity)
+        val row = SdBbs.rows(doc).single()
+        assertEquals(11, row.quantity)
+    }
+
+    @Test fun setOffsetsAndPresentation() {
+        val bar = SdBarSets.normalize(straight(2000.0, BarSet(LayoutRule.MAX_SPACING, 250.0, 2, 1000.0, 90.0, Presentation.FIRST_LAST)))
+        val off = SdBarSets.offsets(bar)
+        assertEquals(5, off.size)
+        assertEquals(1000.0, off.last().y, 1e-6)   // perpendicular (Y) for a horizontal bar
+        assertEquals(listOf(0, 4), SdBarSets.visible(bar))
+        assertEquals(listOf(2), SdBarSets.visible(bar.copy(set = bar.set!!.copy(presentation = Presentation.MIDDLE))))
+        val (a, b) = SdBarSets.line(bar)!!
+        assertEquals(1000.0, a.x, 1e-6); assertEquals(1000.0, b.y - a.y, 1e-6)
+        // rotated 90°: distribution goes to −X
+        val rot = bar.copy(rotationDeg = 90.0)
+        assertEquals(-1000.0, SdBarSets.offsets(rot).last().x, 1e-6)
+    }
+
+    @Test fun setBoundsAndHitIncludeLastBar() {
+        val e = SdBarEntity("b", SdBarSets.normalize(straight(2000.0, BarSet(LayoutRule.MAX_SPACING, 250.0, 2, 1000.0))))
+        assertEquals(1000.0, SdHit.bounds(e).maxY, 1e-6)
+        assertTrue(SdHit.distance(Pt(500.0, 1000.0), e) < 1.0)
+    }
+
+    @Test fun labelHasLayerAndSpacing() {
+        val bar = SdBarSets.normalize(straight(2000.0, BarSet(LayoutRule.MAX_SPACING, 150.0, 2, 3000.0))).copy(layer = "B1")
+        assertEquals("21T12 @150 B1", SdBarText.description(bar))
+        assertEquals("21T12 @150", SdBarText.label(bar, 21, SdStandard(), SdDisplay(labelWithLayer = false)))
+    }
+
+    @Test fun slabGeneratesCoveredBottomMesh() {
+        val slab = SdPolyline("s", listOf(Pt(0.0, 0.0), Pt(5000.0, 0.0), Pt(5000.0, 4000.0), Pt(0.0, 4000.0)), true,
+            SlabInfo(thickness = 200.0, cover = 25.0))
+        val x = SdSlabs.generate(slab, slab.slab!!, true, SlabLayer.B1, 12, 150.0, SlabBarEnds.STRAIGHT, Presentation.FIRST_LAST, "B01")!!
+        assertEquals(4950.0, x.legs.single().length, 1e-9)            // 5000 − 2×25
+        // across = 4000 − 50 − 12 = 3938 → ceil(26.25)+1 = 28 bars
+        assertEquals(28, x.quantity)
+        assertEquals("B1", x.layer)
+        val y = SdSlabs.generate(slab, slab.slab!!, false, SlabLayer.B2, 12, 200.0, SlabBarEnds.HOOKS, Presentation.ALL, "B02")!!
+        assertEquals(3950.0, y.legs.single().length, 1e-9)
+        assertEquals(150.0, y.startHook!!.length, 1e-9)                 // 200 − 2×25
+        // Y bars distribute towards +X, inside the slab
+        val last = SdBarSets.offsets(y).last()
+        assertTrue(last.x > 0)
+        val endX = y.origin.x + last.x
+        assertTrue(endX <= 5000.0 - 25.0 + 1e-6)
+    }
+
+    @Test fun dragBendVertexUpdatesLegsAndAngle() {
+        // L: 1000 → up 500
+        val bar = SdBar(mark = "B01", diameter = 12, shape = BarShape.L_SHAPE, quantity = 1,
+            legs = listOf(Leg(1000.0), Leg(500.0)), bends = listOf(90.0))
+        val e = SdBarEntity("b", bar)
+        val v = SdBarEdit.vertices(bar)
+        assertEquals(3, v.size)
+        assertEquals(1000.0, v[1].x, 1e-6)
+        val moved = SdBarEdit.moveHandle(e, 1, Pt(1203.0, 0.0), SdDisplay())
+        assertEquals(1200.0, moved.bar.legs[0].length, 1e-9)     // rounded to 10 mm
+        assertEquals(2, moved.bar.legs.size)
+        assertEquals(0.0, moved.bar.origin.x, 1e-6)
+        // move the end point → second leg and the bend change
+        val m2 = SdBarEdit.moveHandle(e, 2, Pt(1000.0 + 500.0 * kotlin.math.cos(Math.toRadians(60.0)), 500.0 * kotlin.math.sin(Math.toRadians(60.0))), SdDisplay())
+        assertEquals(60.0, m2.bar.bends[0], 1e-9)
+        assertEquals(500.0, m2.bar.legs[1].length, 1e-9)
+    }
+
+    @Test fun dragSetEndChangesLength() {
+        val e = SdBarEntity("b", SdBarSets.normalize(straight(2000.0, BarSet(LayoutRule.MAX_SPACING, 200.0, 2, 1000.0))))
+        val hs = SdBarEdit.handles(e.bar)
+        assertEquals(3, hs.size)
+        val m = SdBarEdit.moveHandle(e, 2, Pt(1000.0, 1604.0), SdDisplay())
+        assertEquals(1600.0, m.bar.set!!.length, 1e-9)
+        assertEquals(9, m.bar.quantity)
+    }
+
+    @Test fun hookKeepsWorldSideWhenVertexMovedOnMirroredBar() {
+        val bar = SdBar(mark = "B01", diameter = 12, shape = BarShape.L_SHAPE, quantity = 1,
+            legs = listOf(Leg(1000.0), Leg(500.0)), bends = listOf(90.0), endHook = Hook(90.0, 150.0), mirrored = true)
+        val before = SdBarGeometry.path(bar).points.last()
+        val v = SdBarEdit.vertices(bar)
+        val m = SdBarEdit.moveHandle(SdBarEntity("b", bar), 0, v[0], SdDisplay())
+        val after = SdBarGeometry.path(m.bar).points.last()
+        assertEquals(before.x, after.x, 1.0); assertEquals(before.y, after.y, 1.0)
+    }
+
+    @Test fun detailingDropsSet() {
+        val e = SdBarEntity("b", SdBarSets.normalize(straight(2000.0, BarSet(LayoutRule.MAX_SPACING, 200.0, 2, 1000.0))))
+        val details = SdDetailing.create(SdDocument().add(e), null) { "d" }
+        assertNull(details.single().bar.set)
+    }
 }

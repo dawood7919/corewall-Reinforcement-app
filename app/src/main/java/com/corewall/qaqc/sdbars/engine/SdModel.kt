@@ -46,7 +46,9 @@ data class SdLine(override val id: String, val a: Pt, val b: Pt) : SdEntity
 data class SdPolyline(
     override val id: String,
     val points: List<Pt>,
-    val closed: Boolean = false
+    val closed: Boolean = false,
+    /** لو مش null: ده حدود بلاطة أو فتحة في بلاطة (شوب دروينج البلاطات). */
+    val slab: SlabInfo? = null
 ) : SdEntity
 
 /** مستطيل بركنين متقابلين. */
@@ -227,7 +229,11 @@ data class SdBar(
      * تفريد: رسمة السيخ لوحده بأبعاده للورشة (زي Reinforcement elevation في
      * ASD). بتتبع شكل العلامة دايماً، ومش بتتحسب في الجدول.
      */
-    val detail: Boolean = false
+    val detail: Boolean = false,
+    /** توزيع زي Revit (Rebar set): العدد والتباعد بيتحسبوا منه. */
+    val set: BarSet? = null,
+    /** طبقة التسليح في البلاطة (B1/B2/T1/T2) — بتتكتب في الوصف. */
+    val layer: String = ""
 )
 
 /**
@@ -264,14 +270,39 @@ enum class TextScaling(val label: String) {
     SCREEN("Fixed size on screen")
 }
 
-/** إعدادات عرض الرسمة. [textHeight] ارتفاع الأرقام بالمليمتر على الرسمة. */
+/** شكل رسم السيخ — زي مستويات التفاصيل في Revit. */
+@Serializable
+enum class BarStyle(val label: String) {
+    REALISTIC("Realistic (shaded + ribs)"),
+    SOLID("Solid (true thickness)"),
+    CENTERLINE("Single line (centreline)")
+}
+
+/**
+ * إعدادات عرض الرسمة والرسم. [textHeight] ارتفاع الأرقام بالمليمتر على
+ * الرسمة. [lengthStep]/[angleStep] تقريب الأطوال والزوايا وانت بترسم أو
+ * بتسحب نقطة (0 = من غير تقريب).
+ */
 @Serializable
 data class SdDisplay(
     val textScaling: TextScaling = TextScaling.DRAWING,
     val textHeight: Double = 70.0,
     val dimStyle: DimStyle = DimStyle.TEXT_ONLY,
     val showAngles: Boolean = true,
-    val showUnits: Boolean = false
+    val showUnits: Boolean = false,
+    val barStyle: BarStyle = BarStyle.REALISTIC,
+    val colorByDiameter: Boolean = false,
+    val showDimensions: Boolean = true,
+    val showDescriptions: Boolean = true,
+    val showDistribution: Boolean = true,
+    val labelWithLayer: Boolean = true,
+    val labelWithLength: Boolean = false,
+    val lengthStep: Double = 10.0,
+    val angleStep: Double = 5.0,
+    val defaultSpacing: Double = 200.0,
+    val defaultPresentation: Presentation = Presentation.FIRST_LAST,
+    val slabCover: Double = 25.0,
+    val slabThickness: Double = 200.0
 )
 
 /** طريقة حساب طول القص. */
@@ -321,7 +352,8 @@ data class SdDocument(
      * استبدال كائن. لو سيخ واتغيّر شكله، كل النسخ اللي ليها نفس العلامة
      * بتاخد نفس الشكل — العلامة الواحدة = تشكيل واحد.
      */
-    fun replace(e: SdEntity): SdDocument {
+    fun replace(entity: SdEntity): SdDocument {
+        val e = norm(entity)
         val old = byId(e.id)
         var out = entities.map { if (it.id == e.id) e else it }
         if (e is SdBarEntity && old is SdBarEntity && old.bar.mark == e.bar.mark && !SdMarks.sameShape(old.bar, e.bar)) {
@@ -340,7 +372,11 @@ data class SdDocument(
     fun remove(ids: Set<String>): SdDocument =
         copy(entities = entities.filterNot { it.id in ids })
 
-    fun add(e: SdEntity): SdDocument = copy(entities = entities + e)
+    fun add(e: SdEntity): SdDocument = copy(entities = entities + norm(e))
+
+    /** العدد والتباعد من التوزيع (Rebar set) دايماً متظبطين. */
+    private fun norm(e: SdEntity): SdEntity =
+        if (e is SdBarEntity && e.bar.set != null) e.copy(bar = SdBarSets.normalize(e.bar)) else e
 
     /** أول علامة متاحة بنمط "B01"، "B02"… */
     fun nextMark(): String {

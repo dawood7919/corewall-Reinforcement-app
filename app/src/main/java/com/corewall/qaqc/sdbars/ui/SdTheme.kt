@@ -51,6 +51,20 @@ object SdColors {
     val warn = Color(0xFFD97706)
     val error = Color(0xFFDC2626)
     val rowSelected = accentSoft
+    val concrete = Color(0xFFF1F3F5)
+
+    /** ألوان الأقطار (زي ألوان Revit/ASD الشائعة) — اختيارية من الإعدادات. */
+    fun forDiameter(d: Int): Color = when (d) {
+        8 -> Color(0xFF9333EA)
+        10 -> Color(0xFF0891B2)
+        12 -> Color(0xFF16A34A)
+        14 -> Color(0xFFCA8A04)
+        16 -> Color(0xFFEA580C)
+        20 -> Color(0xFFDC2626)
+        25 -> Color(0xFF2563EB)
+        32 -> Color(0xFFDB2777)
+        else -> Color(0xFF475569)
+    }
 }
 
 /**

@@ -7,7 +7,8 @@ package com.corewall.qaqc.sdbars.engine
 object SdBarText {
 
     fun auto(bar: SdBar): String =
-        "${bar.quantity}T${bar.diameter}" + (bar.spacing?.let { " @${SdCutting.fmt(it)}" } ?: "")
+        "${bar.quantity}T${bar.diameter}" + (bar.spacing?.let { " @${SdCutting.fmt(it)}" } ?: "") +
+            (bar.layer.takeIf { it.isNotBlank() }?.let { " $it" } ?: "")
 
     fun description(bar: SdBar): String = bar.description?.takeIf { it.isNotBlank() } ?: auto(bar)
 
@@ -15,8 +16,13 @@ object SdBarText {
      * النص اللي بيتكتب على الرسم. التفريد بيكتب العدد الكلي للعلامة وطول
      * القص: "26T20  L=4200". [totalQty] = إجمالي العلامة في الرسمة.
      */
-    fun label(bar: SdBar, totalQty: Int?, std: SdStandard): String {
-        if (!bar.detail) return description(bar)
+    fun label(bar: SdBar, totalQty: Int?, std: SdStandard, display: SdDisplay = SdDisplay()): String {
+        if (!bar.detail) {
+            var t = description(bar)
+            if (!display.labelWithLayer && bar.description.isNullOrBlank() && bar.layer.isNotBlank()) t = t.removeSuffix(" ${bar.layer}")
+            if (display.labelWithLength) SdCutting.compute(bar, std).value?.let { t += "  L=${SdCutting.fmt(it)}" }
+            return t
+        }
         val cut = SdCutting.compute(bar, std).value
         return "${totalQty ?: 0}T${bar.diameter}  L=" + (cut?.let { SdCutting.fmt(it) } ?: "?")
     }
@@ -33,6 +39,14 @@ object SdBarText {
      * [lift] المسافة الافتراضية لو الوصف لسه ماتحركش.
      */
     fun anchor(bar: SdBar, lift: Double): Pt {
+        // سيخ عليه توزيع: الوصف على خط التوزيع (زي Multi-rebar annotation في Revit).
+        SdBarSets.line(bar)?.let { (a, b) ->
+            val mid = a.mid(b)
+            val along = (b - a).let { if (it.len() < 1e-9) SdBarSets.worldDir(bar) else it.unit() }
+            // جنب الخط من ناحية السيخ نفسه — مايقعش على الخط.
+            val side = Pt(-along.y, along.x)
+            return mid + (bar.labelOffset ?: (side * (lift * 0.6) + Pt(0.0, lift * 0.25)))
+        }
         val b = SdBarGeometry.path(bar).bounds
         val bottom = Pt((b.minX + b.maxX) / 2, b.minY)
         return bottom + (bar.labelOffset ?: defaultOffset(lift))

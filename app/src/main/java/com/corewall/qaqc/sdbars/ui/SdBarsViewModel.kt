@@ -37,7 +37,7 @@ import java.io.File
 enum class SdTool(val label: String) {
     SELECT("Select"), BAR("Draw bar"), STIRRUP("Draw stirrup"), PEN("Pen"), LINE("Line"), POLYLINE("Polyline"), RECT("Rectangle"),
     ARC("Arc"), CIRCLE("Circle"), DIMENSION("Dimension"), TEXT("Text"), ARROW("Arrow"),
-    ERASER("Eraser"), PAN("Pan")
+    ERASER("Eraser"), PAN("Pan"), SLAB("Slab"), OPENING("Opening")
 }
 
 /** تخطيطات مساحة الشغل (A–D في المواصفة). */
@@ -310,6 +310,85 @@ class SdBarsViewModel(app: Application) : AndroidViewModel(app) {
         _selection.value = e.id
         _barEditor.value = e.id
         _tool.value = SdTool.SELECT
+    }
+
+    // ═══════════════════════════════════════ البلاطات والتوزيع (Rebar set)
+
+    /** حدود بلاطة أو فتحة من سحب ركن لركن. البلاطة الجديدة بتفتح نافذة التسليح. */
+    fun createSlab(a: Pt, b: Pt, opening: Boolean) {
+        val x0 = minOf(a.x, b.x); val x1 = maxOf(a.x, b.x)
+        val y0 = minOf(a.y, b.y); val y1 = maxOf(a.y, b.y)
+        if (x1 - x0 < 50 || y1 - y0 < 50) return
+        val disp = _doc.value.display
+        val n = _doc.value.entities.count { (it as? SdPolyline)?.slab?.kind == SlabKind.SLAB } + 1
+        val info = SlabInfo(
+            kind = if (opening) SlabKind.OPENING else SlabKind.SLAB,
+            name = if (opening) "Opening" else "S$n",
+            thickness = disp.slabThickness, cover = disp.slabCover
+        )
+        fun r(v: Double) = Math.round(v / 10.0) * 10.0
+        val pts = listOf(Pt(r(x0), r(y0)), Pt(r(x1), r(y0)), Pt(r(x1), r(y1)), Pt(r(x0), r(y1)))
+        val e = SdPolyline(SdIds.next("s"), pts, closed = true, slab = info)
+        edit { it.add(e) }
+        _selection.value = e.id
+        _tool.value = SdTool.SELECT
+        if (!opening) _slabDialog.value = e.id
+    }
+
+    private val _slabDialog = MutableStateFlow<String?>(null)
+    /** بلاطة مفتوح لها نافذة "تسليح البلاطة". */
+    val slabDialog: StateFlow<String?> = _slabDialog
+    fun openSlabDialog(id: String?) { _slabDialog.value = id }
+
+    fun updateSlab(id: String, info: SlabInfo, width: Double?, height: Double?) {
+        val e = _doc.value.byId(id) as? SdPolyline ?: return
+        var pts = e.points
+        if (width != null && height != null && width > 0 && height > 0 && pts.size == 4) {
+            val b = Bounds.of(pts)
+            pts = listOf(Pt(b.minX, b.minY), Pt(b.minX + width, b.minY), Pt(b.minX + width, b.minY + height), Pt(b.minX, b.minY + height))
+        }
+        edit { it.replace(e.copy(slab = info, points = pts)) }
+    }
+
+    /** طبقة تسليح بلاطة واحدة (اتجاه + طبقة + قطر + تباعد) — سيخ بتوزيع. */
+    data class SlabLayerSpec(val alongX: Boolean, val layer: SlabLayer, val diameter: Int, val spacing: Double)
+
+    fun reinforceSlab(id: String, specs: List<SlabLayerSpec>, ends: SlabBarEnds, presentation: Presentation): Int {
+        val slab = _doc.value.byId(id) as? SdPolyline ?: return 0
+        val info = slab.slab ?: return 0
+        var doc = _doc.value
+        var made = 0
+        var last: String? = null
+        for (sp in specs) {
+            val bar = SdSlabs.generate(slab, info, sp.alongX, sp.layer, sp.diameter, sp.spacing, ends, presentation, doc.nextMark())
+                ?: continue
+            val e = SdBarEntity(SdIds.next("b"), bar.copy(element = info.name))
+            doc = doc.add(e); made++; last = e.id
+        }
+        if (made > 0) {
+            edit { doc }
+            _selection.value = last
+        }
+        return made
+    }
+
+    /** توزيع (Rebar set) على سيخ موجود أو تعديله؛ null = يرجع سيخ واحد. */
+    fun setBarSet(id: String, set: BarSet?) {
+        updateBar(id) { b ->
+            if (set == null) b.copy(set = null)
+            else SdBarSets.normalize(b.copy(set = set))
+        }
+    }
+
+    fun rotateBarBy(id: String, deg: Double) {
+        val e = _doc.value.byId(id) as? SdBarEntity ?: return
+        edit { it.replace(SdTransform.rotateBar(e, deg)) }
+    }
+
+    /** تحريك سيخ بإحداثيات (dx, dy) بالمليمتر. */
+    fun moveBarBy(id: String, dx: Double, dy: Double) {
+        val e = _doc.value.byId(id) as? SdBarEntity ?: return
+        edit { it.replace(e.copy(bar = e.bar.copy(origin = e.bar.origin + Pt(dx, dy)))) }
     }
 
     fun updateDescription(id: String, quantity: Int, spacing: Double?, custom: String?) {

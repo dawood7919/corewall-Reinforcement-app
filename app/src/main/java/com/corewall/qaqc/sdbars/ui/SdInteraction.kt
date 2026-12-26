@@ -177,7 +177,7 @@ class SdInteraction(
             }
             SdTool.ERASER -> { mode = Mode.ERASE; eraseAt(screen) }
             SdTool.PEN -> { mode = Mode.DRAW_FREE; st.draft = SdDraft.Free(listOf(world)) }
-            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION, SdTool.STIRRUP -> {
+            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION, SdTool.STIRRUP, SdTool.SLAB, SdTool.OPENING -> {
                 mode = Mode.DRAW_TWO
                 val d = st.draft as? SdDraft.Two
                 if (d == null || d.tool != tool) {
@@ -226,7 +226,12 @@ class SdInteraction(
                     else -> null
                 }
                 val p = snapped(screen, anchor, setOf(id))
-                sd.live { d -> d.replace(SdTransform.moveHandle(e, handleIndex, p)) }
+                sd.live { d ->
+                    d.replace(
+                        if (e is SdBarEntity) SdBarEdit.moveHandle(e, handleIndex, p, d.display)
+                        else SdTransform.moveHandle(e, handleIndex, p)
+                    )
+                }
             }
             Mode.DIM_LABEL -> if (moved) {
                 val id = pickedId ?: return
@@ -329,7 +334,7 @@ class SdInteraction(
     fun onHover(screen: Pt) {
         when (sd.tool.value) {
             SdTool.BAR, SdTool.POLYLINE, SdTool.ARC -> hover(screen)
-            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION, SdTool.STIRRUP -> {
+            SdTool.LINE, SdTool.ARROW, SdTool.RECT, SdTool.CIRCLE, SdTool.DIMENSION, SdTool.STIRRUP, SdTool.SLAB, SdTool.OPENING -> {
                 val d = st.draft as? SdDraft.Two
                 if (d != null) st.draft = d.copy(b = snapped(screen, d.a)) else snapped(screen)
             }
@@ -422,6 +427,8 @@ class SdInteraction(
             SdTool.CIRCLE -> SdCircle(id, a, a.dist(b))
             SdTool.DIMENSION -> SdDimension(id, a, b, offset = niceOffset())
             SdTool.STIRRUP -> { sd.createStirrup(a, b); null }
+            SdTool.SLAB -> { sd.createSlab(a, b, opening = false); null }
+            SdTool.OPENING -> { sd.createSlab(a, b, opening = true); null }
             else -> null
         }
         e?.let { sd.addEntity(it) }

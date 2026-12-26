@@ -33,7 +33,7 @@ object SdDetailing {
         var rowTop = all.minY - gap
         var rowH = 0.0
         for (src in sources) {
-            val bar = src.bar.copy(detail = true, labelOffset = null, description = null, spacing = null)
+            val bar = src.bar.copy(detail = true, labelOffset = null, description = null, spacing = null, set = null)
             val pb = SdBarGeometry.path(bar).bounds
             if (x > all.minX && x + pb.width > all.minX + rowWidth) {
                 x = all.minX

@@ -149,7 +149,16 @@ object SdHit {
             val n = (e.b - e.a).unit().perpLeft() * e.offset
             minOf(distToSeg(p, e.a + n, e.b + n), distToSeg(p, e.a, e.a + n), distToSeg(p, e.b, e.b + n))
         }
-        is SdBarEntity -> distToPolyline(p, SdBarGeometry.path(e.bar).points)
+        is SdBarEntity -> {
+            val pts = SdBarGeometry.path(e.bar).points
+            var best = distToPolyline(p, pts)
+            // المجموعة: آخر سيخ وخط التوزيع بيتداسوا كمان.
+            SdBarSets.offsets(e.bar).lastOrNull()?.takeIf { it.len() > 0 }?.let { o ->
+                best = minOf(best, distToPolyline(p, pts.map { it + o }))
+            }
+            SdBarSets.line(e.bar)?.let { (a, b) -> best = minOf(best, distToPolyline(p, listOf(a, b))) }
+            best
+        }
     }
 
     /** أعلى كائن تحت اللمسة (آخر واحد اترسم). */
@@ -169,7 +178,11 @@ object SdHit {
             val n = (e.b - e.a).unit().perpLeft() * e.offset
             Bounds.of(listOf(e.a, e.b, e.a + n, e.b + n))
         }
-        is SdBarEntity -> SdBarGeometry.path(e.bar).bounds
+        is SdBarEntity -> {
+            val b = SdBarGeometry.path(e.bar).bounds
+            val last = SdBarSets.offsets(e.bar).last()
+            b.union(Bounds(b.minX + last.x, b.minY + last.y, b.maxX + last.x, b.maxY + last.y))
+        }
     }
 
     fun docBounds(doc: SdDocument): Bounds? =
@@ -201,6 +214,7 @@ object SdTransform {
         is SdRect -> listOf(e.a, e.b)
         is SdCircle -> listOf(e.c + Pt(e.r, 0.0))
         is SdDimension -> listOf(e.a, e.b)
+        is SdBarEntity -> SdBarEdit.handles(e.bar)
         else -> emptyList()
     }
 
@@ -211,6 +225,7 @@ object SdTransform {
         is SdRect -> if (index == 0) e.copy(a = to) else e.copy(b = to)
         is SdCircle -> e.copy(r = to.dist(e.c).coerceAtLeast(1.0))
         is SdDimension -> if (index == 0) e.copy(a = to) else e.copy(b = to)
+        is SdBarEntity -> SdBarEdit.moveHandle(e, index, to, SdDisplay())
         else -> e
     }
 
